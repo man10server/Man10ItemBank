@@ -95,11 +95,27 @@ class MarketServiceClient(private val settings: Settings, private val logger: Lo
     val isAvailable: Boolean
         get() = openUntil.get() == 0L
 
-    /** 送ってよいか。控えている間でも、期限が来たら1スレッドだけ通して復帰を確かめる */
-    private fun tryAcquirePermit(): Boolean {
+    /**
+     * true にすると、接続を控えている間の復帰の確認を、定期取得([getIfChanged] の probe = true)だけに任せる。
+     *
+     * false(既定)では、期限が来た時に最初に来た要求が確認役になる。その要求がプレイヤーの操作だと、
+     * 接続を試みる間(接続タイムアウトまで)、失敗の表示を待たされる。
+     * 一定間隔で状態を取得している場合は true にしておけば、プレイヤーの操作は常に即座に失敗として返る。
+     */
+    @Volatile
+    var probeByPollingOnly = false
+
+    /**
+     * 送ってよいか。控えている間でも、期限が来たら1スレッドだけ通して復帰を確かめる。
+     *
+     * @param probe 復帰の確認役になれる要求か
+     */
+    private fun tryAcquirePermit(probe: Boolean): Boolean {
 
         val until = openUntil.get()
         if (until == 0L) return true
+
+        if (probeByPollingOnly && !probe) return false
 
         val now = System.nanoTime()
         if (now - until < 0) return false
@@ -144,13 +160,14 @@ class MarketServiceClient(private val settings: Settings, private val logger: Lo
      * 前回から変わっている場合だけ本文を受け取る読み取り。
      *
      * @param etag 前回の [Fetched.Changed.etag]。初回は null
+     * @param probe 一定間隔で呼ぶ取得の場合に true。接続を控えている間の、復帰の確認役になる
      */
-    fun <T> getIfChanged(path: String, etag: String?, type: Class<T>): ApiResult<Fetched<T>> {
+    fun <T> getIfChanged(path: String, etag: String?, type: Class<T>, probe: Boolean = false): ApiResult<Fetched<T>> {
 
         val builder = request(path).GET()
         if (etag != null) builder.header("If-None-Match", etag)
 
-        return send(builder.build(), type)
+        return send(builder.build(), type, probe)
     }
 
     /**
@@ -201,9 +218,9 @@ class MarketServiceClient(private val settings: Settings, private val logger: Lo
 
     private val unauthorizedLogged = AtomicBoolean(false)
 
-    private fun <T> send(request: HttpRequest, type: Class<T>): ApiResult<Fetched<T>> {
+    private fun <T> send(request: HttpRequest, type: Class<T>, probe: Boolean = false): ApiResult<Fetched<T>> {
 
-        if (!tryAcquirePermit()) return ApiResult.NotSent(UNAVAILABLE_MESSAGE)
+        if (!tryAcquirePermit(probe)) return ApiResult.NotSent(UNAVAILABLE_MESSAGE)
 
         val response = try {
             http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))

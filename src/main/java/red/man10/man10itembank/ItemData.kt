@@ -120,6 +120,10 @@ object ItemData {
         this.client = client
         this.sender = sender
 
+        // サービスが落ちている間の復帰の確認は、下の定期取得が行う。
+        // プレイヤーの操作を確認役にすると、失敗の表示が接続タイムアウトの分だけ遅れる
+        client.probeByPollingOnly = true
+
         syncThread = Executors.newSingleThreadScheduledExecutor { job ->
             Thread(job, "Man10ItemBank-Sync").also { it.isDaemon = true }
         }.also {
@@ -475,7 +479,9 @@ object ItemData {
 
         try {
 
-            val result = client.getIfChanged("/api/Market/snapshot", snapshotEtag, SnapshotResponse::class.java)
+            val result = client.getIfChanged(
+                "/api/Market/snapshot", snapshotEtag, SnapshotResponse::class.java, probe = true
+            )
 
             if (result !is ApiResult.Success) {
                 onSyncFailed(errorMessage(result) ?: "")

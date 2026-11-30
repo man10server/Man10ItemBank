@@ -249,6 +249,53 @@ class MarketServiceClientTest {
     }
 
     @Test
+    @DisplayName("復帰の確認を定期取得に任せる設定では、通常の要求は期限が来ても送らず、即座に失敗させる")
+    fun ordinaryRequestsNeverProbe() {
+
+        service.handler = { Reply(200, "{}", delayMs = 1_000) }
+        val client = service.client(requestTimeoutMs = 100, failureThreshold = 1, probeIntervalMs = 100)
+        client.probeByPollingOnly = true
+
+        client.get("/api/Items", Amount::class.java)
+        assertFalse(client.isAvailable)
+
+        // 確認の期限は過ぎているが、通常の要求は確認役にならない
+        service.handler = { Reply(200, """{"itemId":1,"amount":2}""") }
+        Thread.sleep(200)
+
+        val started = System.nanoTime()
+        val result = client.post("/api/Storage/add", mapOf("a" to 1), Amount::class.java)
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+
+        assertEquals(ApiResult.NotSent(MarketServiceClient.UNAVAILABLE_MESSAGE), result)
+        assertTrue(elapsedMs < 50, "即座に返るはずが ${elapsedMs}ms かかりました")
+        assertEquals(1, service.received.size)
+        assertFalse(client.isAvailable)
+    }
+
+    @Test
+    @DisplayName("復帰の確認を定期取得に任せる設定では、定期取得が通って応答があれば元に戻る")
+    fun pollingProbes() {
+
+        service.handler = { Reply(200, "{}", delayMs = 1_000) }
+        val client = service.client(requestTimeoutMs = 100, failureThreshold = 1, probeIntervalMs = 100)
+        client.probeByPollingOnly = true
+
+        client.get("/api/Items", Amount::class.java)
+        assertFalse(client.isAvailable)
+
+        service.handler = { Reply(200, """{"itemId":1,"amount":2}""") }
+        Thread.sleep(200)
+
+        val polled = client.getIfChanged("/api/Market/snapshot", null, Amount::class.java, probe = true)
+
+        assertEquals(ApiResult.Success(Fetched.Changed(null, Amount(1, 2))), polled)
+        assertTrue(client.isAvailable)
+        // 元に戻った後は、通常の要求も送られる
+        assertEquals(ApiResult.Success(Amount(1, 2)), client.get("/api/Items", Amount::class.java))
+    }
+
+    @Test
     @DisplayName("サービスがエラーを返しただけでは、接続できないとは見なさない")
     fun rejectionDoesNotOpenBreaker() {
 
