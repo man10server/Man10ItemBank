@@ -90,9 +90,20 @@ object ItemData {
     /**
      * 市場が開いているか。サービスから最後に取得できた値で、一度も取得できていない間は false。
      * 開閉はサービスが持っており、あるゲームサーバーで行った開閉が、全てのサーバーに反映される。
+     *
+     * false には「閉場している」と「まだ分からない」の両方がありうるので、
+     * プレイヤーに理由を伝える時は、先に [isMarketStateKnown] を見ること。
      */
     @Volatile
     var isMarketOpen = false
+        private set
+
+    /**
+     * 市場の状態を、起動してから一度でもサービスから取得できたか。
+     * false の間は、開いているか閉じているかが分からない(サービスに接続できていない)。
+     */
+    @Volatile
+    var isMarketStateKnown = false
         private set
 
     private val snapshotListeners = CopyOnWriteArrayList<(SnapshotResponse) -> Unit>()
@@ -508,6 +519,7 @@ object ItemData {
                 }
 
                 isMarketOpen = snapshot.marketOpen
+                isMarketStateKnown = true
                 snapshotEtag = fetched.etag
 
                 snapshotListeners.forEach { listener ->
