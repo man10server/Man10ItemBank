@@ -62,6 +62,9 @@ class MarketServiceClient(private val settings: Settings, private val logger: Lo
 
     companion object {
         const val UNAVAILABLE_MESSAGE = "現在取引所に接続できません"
+
+        /** エラーの本文のうち、どのエラーにも共通で付く項目 */
+        private val STANDARD_PROBLEM_FIELDS = setOf("type", "title", "status", "detail", "instance", "traceId", "code")
     }
 
     val gson = Gson()
@@ -282,7 +285,12 @@ class MarketServiceClient(private val settings: Settings, private val logger: Lo
             ?.takeIf { it.isJsonArray && !it.asJsonArray.isEmpty }
             ?.asJsonArray?.get(0)?.takeIf { it.isJsonPrimitive }?.asString
 
-        return ApiResult.Rejected(code, if (detail == null) title else "$title $detail", status)
+        // エラーの種類に固有の項目(返金に失敗した金額など)。値が単純なものだけを文字列で渡す
+        val details = json.entrySet()
+            .filter { it.key !in STANDARD_PROBLEM_FIELDS && it.value.isJsonPrimitive }
+            .associate { it.key to it.value.asString }
+
+        return ApiResult.Rejected(code, if (detail == null) title else "$title $detail", status, details)
     }
 
     private fun describe(e: Throwable): String =

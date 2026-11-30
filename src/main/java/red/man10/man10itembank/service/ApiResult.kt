@@ -18,8 +18,14 @@ sealed interface ApiResult<out T> {
      *
      * @param code 機械可読なエラーコード(InsufficientStock など)
      * @param message プレイヤーに見せられる日本語の説明
+     * @param details エラーに付いている追加の情報(返金に失敗した金額など)。無ければ空
      */
-    data class Rejected(val code: String, val message: String, val status: Int) : ApiResult<Nothing>
+    data class Rejected(
+        val code: String,
+        val message: String,
+        val status: Int,
+        val details: Map<String, String> = emptyMap(),
+    ) : ApiResult<Nothing>
 
     /** 送っていない(接続できない、または接続を控えている)。何も変更されていない */
     data class NotSent(val message: String) : ApiResult<Nothing>

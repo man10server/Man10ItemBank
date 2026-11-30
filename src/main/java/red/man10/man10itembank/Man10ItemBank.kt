@@ -15,9 +15,15 @@ class Man10ItemBank : JavaPlugin() {
         lateinit var plugin: JavaPlugin
         var allowAutoCollectUsers = mutableListOf<UUID>()
         lateinit var autoCollector: AutoCollector
-    }
 
-    private var client: MarketServiceClient? = null
+        /** Man10MarketService との通信。同じサービスを使う他のプラグイン(Man10Market)も、これを共有する */
+        lateinit var client: MarketServiceClient
+            private set
+
+        /** 要求をメインスレッド以外で実行し、変更の要求は結果が確定するまで再送する */
+        lateinit var sender: RequestSender
+            private set
+    }
 
     /**
      * 自動回収で拾ったが、倉庫に入れられなかったアイテム(未登録になった、上限を超えた)を現物で返す。
@@ -65,13 +71,13 @@ class Man10ItemBank : JavaPlugin() {
 
         // 在庫と銘柄は Man10MarketService が持っている。
         // サービスに繋がらなくても起動し、繋がるまでの操作は「接続できません」として断る
-        val client = MarketServiceClient(
+        client = MarketServiceClient(
             MarketServiceClient.Settings.from(config.getConfigurationSection("service")), logger
         )
-        this.client = client
+        sender = RequestSender(client, logger)
 
         ItemData.start(
-            this, client, RequestSender(client, logger),
+            this, client, sender,
             config.getLong("service.syncIntervalMs", 1_000L).coerceAtLeast(200L)
         )
 
@@ -100,7 +106,6 @@ class Man10ItemBank : JavaPlugin() {
         ItemData.shutdown()
         Event.shutdown()
 
-        client?.shutdown()
-        client = null
+        client.shutdown()
     }
 }

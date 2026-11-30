@@ -110,6 +110,34 @@ class MarketServiceClientTest {
     }
 
     @Test
+    @DisplayName("エラーに付いている追加の情報を、項目名と値の組として取り出す")
+    fun rejectionDetails() {
+
+        service.handler = {
+            Reply(
+                500,
+                """{"title":"返金に失敗しました","status":500,"code":"RefundFailed",""" +
+                        """"uuid":"11111111-1111-1111-1111-111111111111","amount":1200,"bankRequestId":"abc","cause":"Busy"}"""
+            )
+        }
+
+        val result = service.client().post("/api/Orders/market", mapOf("a" to 1), Amount::class.java)
+
+        assertEquals(
+            ApiResult.Rejected(
+                "RefundFailed", "返金に失敗しました", 500,
+                mapOf(
+                    "uuid" to "11111111-1111-1111-1111-111111111111",
+                    "amount" to "1200",
+                    "bankRequestId" to "abc",
+                    "cause" to "Busy",
+                )
+            ),
+            result
+        )
+    }
+
+    @Test
     @DisplayName("コードの付いていないエラー応答は、実行されたか分からないものとして扱う")
     fun errorWithoutCodeIsUnknown() {
 

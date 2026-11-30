@@ -25,6 +25,7 @@ import red.man10.man10itembank.util.Utility.itemToBase64
 import red.man10.man10itembank.util.Utility.log
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
@@ -85,6 +86,26 @@ object ItemData {
 
     /** サービスから状態を取得できているか。ログを、状態の変わり目にだけ出すために持つ */
     private var connected = false
+
+    /**
+     * 市場が開いているか。サービスから最後に取得できた値で、一度も取得できていない間は false。
+     * 開閉はサービスが持っており、あるゲームサーバーで行った開閉が、全てのサーバーに反映される。
+     */
+    @Volatile
+    var isMarketOpen = false
+        private set
+
+    private val snapshotListeners = CopyOnWriteArrayList<(SnapshotResponse) -> Unit>()
+
+    /**
+     * 市場の状態(開閉、銘柄の一覧の版、全銘柄の価格と最高値・最安値)が変わるたびに呼ばれる処理を登録する。
+     *
+     * 呼ばれるのは、手元の銘柄の一覧と価格を更新した後で、同期用のスレッドからである。
+     * 値上がりの通知のように、前回との差を見る処理に使う。
+     */
+    fun addSnapshotListener(listener: (SnapshotResponse) -> Unit) {
+        snapshotListeners.add(listener)
+    }
     private var syncFailureLogged = false
 
     /**
@@ -480,7 +501,16 @@ object ItemData {
                     data.ask = price.ask
                 }
 
+                isMarketOpen = snapshot.marketOpen
                 snapshotEtag = fetched.etag
+
+                snapshotListeners.forEach { listener ->
+                    try {
+                        listener(snapshot)
+                    } catch (e: Throwable) {
+                        plugin.logger.log(Level.SEVERE, "市場の状態の変化を受け取る処理でエラーが発生しました", e)
+                    }
+                }
             }
 
             if (!connected) {
