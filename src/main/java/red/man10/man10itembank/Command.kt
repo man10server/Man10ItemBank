@@ -160,6 +160,13 @@ object Command : CommandExecutor {
     }
 
 
+    /**
+     * 名前からプレイヤーのUUIDを引く。オフラインでも、このサーバーに入ったことがあれば引ける。
+     * 入ったことのない名前は引かない(Mojang への問い合わせで処理が止まりうるため)。
+     */
+    private fun findPlayerUuid(name: String): UUID? =
+        Bukkit.getPlayer(name)?.uniqueId ?: Bukkit.getOfflinePlayerIfCached(name)?.uniqueId
+
     //運営コマンド向けに、在庫不足とDB障害を区別して伝える
     private fun reportStockResult(sender: CommandSender, result: StockResult){
 
@@ -321,12 +328,12 @@ object Command : CommandExecutor {
                 }
 
                 val order = if (sender !is Player)null else sender.uniqueId
-                val p = Bukkit.getPlayer(args[1])
+                val uuid = findPlayerUuid(args[1])
                 val id = args[2].toIntOrNull()
                 val amount = args[3].toIntOrNull()
 
-                if (p==null){
-                    sendError(sender,"プレイヤーがオフラインです")
+                if (uuid==null){
+                    sendError(sender,"プレイヤーが見つかりません(このサーバーに入ったことのあるプレイヤーを指定してください)")
                     return
                 }
 
@@ -335,7 +342,7 @@ object Command : CommandExecutor {
                     return
                 }
 
-                ItemData.changeItemAmount(order,p.uniqueId,id,amount,"OpAddItem") {
+                ItemData.changeItemAmount(order,uuid,id,amount,"OpAddItem") {
                     reportStockResult(sender,it)
                 }
             }
@@ -348,12 +355,12 @@ object Command : CommandExecutor {
                 }
 
                 val order = if (sender !is Player)null else sender.uniqueId
-                val p = Bukkit.getPlayer(args[1])
+                val uuid = findPlayerUuid(args[1])
                 val id = args[2].toIntOrNull()
                 val amount = args[3].toIntOrNull()
 
-                if (p==null){
-                    sendError(sender,"プレイヤーがオフラインです")
+                if (uuid==null){
+                    sendError(sender,"プレイヤーが見つかりません(このサーバーに入ったことのあるプレイヤーを指定してください)")
                     return
                 }
 
@@ -362,7 +369,7 @@ object Command : CommandExecutor {
                     return
                 }
 
-                ItemData.changeItemAmount(order,p.uniqueId,id,-amount,"OpTakeItem") {
+                ItemData.changeItemAmount(order,uuid,id,-amount,"OpTakeItem") {
                     reportStockResult(sender,it)
                 }
             }
@@ -375,12 +382,12 @@ object Command : CommandExecutor {
                 }
 
                 val order = if (sender !is Player)null else sender.uniqueId
-                val p = Bukkit.getPlayer(args[1])
+                val uuid = findPlayerUuid(args[1])
                 val id = args[2].toIntOrNull()
                 val amount = args[3].toIntOrNull()
 
-                if (p==null){
-                    sendError(sender,"プレイヤーがオフラインです")
+                if (uuid==null){
+                    sendError(sender,"プレイヤーが見つかりません(このサーバーに入ったことのあるプレイヤーを指定してください)")
                     return
                 }
 
@@ -389,7 +396,7 @@ object Command : CommandExecutor {
                     return
                 }
 
-                ItemData.setItemAmount(order,p.uniqueId,id,amount) {
+                ItemData.setItemAmount(order,uuid,id,amount) {
 
                     if (it == null){
                         sendError(sender,"失敗！")
@@ -410,11 +417,11 @@ object Command : CommandExecutor {
                     return
                 }
 
-                val p = Bukkit.getPlayer(args[1])
+                val uuid = findPlayerUuid(args[1])
                 val id = args[2].toIntOrNull()
 
-                if (p==null){
-                    sendError(sender,"プレイヤーがオフラインです")
+                if (uuid==null){
+                    sendError(sender,"プレイヤーが見つかりません(このサーバーに入ったことのあるプレイヤーを指定してください)")
                     return
                 }
 
@@ -423,7 +430,7 @@ object Command : CommandExecutor {
                     return
                 }
 
-                ItemData.getItemAmount(p.uniqueId,id) {
+                ItemData.getItemAmount(uuid,id) {
 
                     if (it == -1){
                         sendError(sender,"失敗！")
