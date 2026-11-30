@@ -1,7 +1,7 @@
 package red.man10.mibtest
 
 import red.man10.man10itembank.ItemData
-import red.man10.man10itembank.Log
+import red.man10.man10itembank.Man10ItemBank
 import red.man10.man10itembank.StockResult
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -9,9 +9,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * 実サーバー・実MySQLに対して在庫操作を叩き、DBの中身で結果を照合する。
+ * 実サーバーから、実物の Man10MarketService に対して在庫操作を叩き、DBの中身で結果を照合する。
  *
- * ItemData のコールバックはトランザクションスレッドから呼ばれるため、
+ * ItemData のコールバックは通信用のスレッドから呼ばれるため、
  * このクラスは必ずメインスレッド以外から実行すること。
  */
 class Scenarios(private val plugin: MibTest, private val db: Db) {
@@ -29,7 +29,7 @@ class Scenarios(private val plugin: MibTest, private val db: Db) {
         val itemId = ItemData.getID(itemKey)
 
         if (itemId == -1) {
-            return "RESULT pass=0 fail=1 (item_key=$itemKey が ItemIndex に読み込まれていません。seed後にサーバーを再起動してください)"
+            return "RESULT pass=0 fail=1 (item_key=$itemKey が ItemIndex に読み込まれていません)"
         }
 
         plugin.logger.info("item_key=$itemKey item_id=$itemId で検証を開始します")
@@ -40,7 +40,8 @@ class Scenarios(private val plugin: MibTest, private val db: Db) {
         rejections(itemId)
         logConsistency(itemId)
         concurrency(itemId)
-        autoCollectCache(itemId)
+        storageList(itemId)
+        autoCollect(itemId)
 
         return "RESULT pass=${passed.size} fail=${failed.size}"
     }
@@ -62,7 +63,7 @@ class Scenarios(private val plugin: MibTest, private val db: Db) {
      */
     private fun stockBasics(itemId: Int) {
 
-        scenario("upsert_creates_row_once") {
+        scenario("add_creates_row_once") {
 
             val uuid = UUID.randomUUID()
 
@@ -70,7 +71,6 @@ class Scenarios(private val plugin: MibTest, private val db: Db) {
             expect("行数", 1, db.storageRowCount(uuid.toString(), itemId))
 
             expect("2回目の追加", StockResult.Updated(150), change(uuid, itemId, 50))
-            //upsertが毎回INSERTしてしまうと重複行ができる(UNIQUE前提の確認)
             expect("行数は増えない", 1, db.storageRowCount(uuid.toString(), itemId))
             expect("DB上の在庫", 150, db.stock(uuid.toString(), itemId))
         }
@@ -109,7 +109,7 @@ class Scenarios(private val plugin: MibTest, private val db: Db) {
         }
     }
 
-    /** 絶対値設定と、ログに残る変動量 */
+    /** 絶対値設定と、台帳に残る変動量 */
     private fun setAmountBehaviour(itemId: Int) {
 
         val uuid = UUID.randomUUID()
@@ -117,16 +117,13 @@ class Scenarios(private val plugin: MibTest, private val db: Db) {
         scenario("set_amount_records_delta_not_absolute") {
 
             change(uuid, itemId, 200)
-            waitForQueues()
 
             expect("設定後の在庫", 500, setAmount(uuid, itemId, 500))
-            waitForQueues()
 
             val last = db.lastLog(uuid.toString(), itemId)
                 ?: throw AssertionError("storage_log に記録がありません")
 
             expect("action", "SetItem", last.first)
-            //旧実装は設定後の絶対値(500)を入れていたため合計が在庫と合わなくなっていた
             expect("edit_amount は変動量", 300, last.second)
             expect("storage_amount は設定後の在庫", 500, last.third)
         }
@@ -204,6 +201,7 @@ class Scenarios(private val plugin: MibTest, private val db: Db) {
 
         scenario("unknown_item_is_rejected") {
 
+            //プラグインは銘柄を知らなくてもサービスに問い合わせ、サービスが断る
             val result = change(UUID.randomUUID(), 999_999, 10)
 
             if (result !is StockResult.Error) throw AssertionError("未登録アイテムが拒否されていません: $result")
@@ -235,8 +233,6 @@ class Scenarios(private val plugin: MibTest, private val db: Db) {
             setAmount(uuid, itemId, 999)
             change(uuid, itemId, -99)
 
-            waitForQueues()
-
             val stock = db.stock(uuid.toString(), itemId)
             val logged = db.loggedDelta(uuid.toString(), itemId)
 
@@ -246,13 +242,12 @@ class Scenarios(private val plugin: MibTest, private val db: Db) {
         }
     }
 
-    /** 複数サーバーが同じDBを触る状況の代替。相対更新が失われないこと */
+    /** プラグインは要求を並行して送る。同じ在庫への加算が失われないこと */
     private fun concurrency(itemId: Int) {
 
-        scenario("concurrent_relative_updates_are_not_lost") {
+        scenario("concurrent_adds_are_not_lost") {
 
             val uuid = UUID.randomUUID()
-            change(uuid, itemId, 0)
 
             val threads = 8
             val perThread = 25
@@ -262,46 +257,69 @@ class Scenarios(private val plugin: MibTest, private val db: Db) {
             try {
                 val futures = (1..threads).map {
                     pool.submit {
-                        runCatching {
-                            db.connection().use { con ->
-                                repeat(perThread) {
-                                    db.update(
-                                        con,
-                                        "UPDATE item_storage SET amount = amount + ?, time = now() " +
-                                                "WHERE uuid = ? AND item_id = ? AND amount + ? BETWEEN 0 AND ?",
-                                        1, uuid.toString(), itemId, 1, MAX_AMOUNT
-                                    )
-                                }
-                            }
-                        }.onFailure { errors.add(it.toString()) }
+                        repeat(perThread) {
+                            val result = runCatching { change(uuid, itemId, 1) }.getOrElse { e -> StockResult.Error(e.toString()) }
+                            if (result !is StockResult.Updated) errors.add(result.toString())
+                        }
                     }
                 }
-                futures.forEach { it.get(60, TimeUnit.SECONDS) }
+                futures.forEach { it.get(120, TimeUnit.SECONDS) }
             } finally {
                 pool.shutdownNow()
             }
 
-            if (errors.isNotEmpty()) throw AssertionError("並列更新でエラー: ${errors.first()}")
+            if (errors.isNotEmpty()) throw AssertionError("並列の追加でエラー: ${errors.first()}")
 
-            //read-modify-write ならロストアップデートでこの値を下回る
-            expect("並列更新の反映数", threads * perThread, db.stock(uuid.toString(), itemId))
+            expect("並列の追加の反映数", threads * perThread, db.stock(uuid.toString(), itemId))
+            expect("台帳の行数", threads * perThread, db.logRowCount(uuid.toString(), itemId))
         }
     }
 
-    /** 自動回収キャッシュ */
-    private fun autoCollectCache(itemId: Int) {
+    /** メニューが使う、在庫の一覧 */
+    private fun storageList(itemId: Int) {
 
-        scenario("autocollect_cache_is_written_to_db") {
+        scenario("storage_list_returns_holdings") {
 
             val uuid = UUID.randomUUID()
+            change(uuid, itemId, 42)
 
-            ItemData.addCacheItemAmount(uuid, itemId, 64)
-            ItemData.addCacheItemAmount(uuid, itemId, 36)
+            val latch = CountDownLatch(1)
+            var storage: Map<Int, Int>? = null
 
-            ItemData.commitCachedItemBank(uuid)
-            waitForQueues()
+            ItemData.getStorage(uuid) {
+                storage = it
+                latch.countDown()
+            }
 
-            expect("キャッシュ分がDBへ入る", 100, db.stock(uuid.toString(), itemId))
+            if (!latch.await(OP_TIMEOUT_SEC, TimeUnit.SECONDS)) throw AssertionError("在庫の一覧がタイムアウトしました")
+
+            expect("在庫の一覧", mapOf(itemId to 42), storage)
+        }
+    }
+
+    /** 自動回収のまとめ送り */
+    private fun autoCollect(itemId: Int) {
+
+        scenario("autocollect_is_sent_as_one_batch") {
+
+            val first = UUID.randomUUID()
+            val second = UUID.randomUUID()
+            val collector = Man10ItemBank.autoCollector
+
+            collector.add(first, "E2EFirst", itemId, 64)
+            collector.add(first, "E2EFirst", itemId, 36)
+            collector.add(second, "E2ESecond", itemId, 5)
+
+            (collector.flush(first) ?: throw AssertionError("送信を開始できませんでした")).get(OP_TIMEOUT_SEC, TimeUnit.SECONDS)
+
+            expect("拾った分が合算されて倉庫に入る", 100, db.stock(first.toString(), itemId))
+            expect("台帳の行は1件", 1, db.logRowCount(first.toString(), itemId))
+            expect("台帳の action", "AutoCollect", db.lastLog(first.toString(), itemId)?.first)
+            expect("指定していないプレイヤーの分は送られない", 0, db.stock(second.toString(), itemId))
+
+            (collector.flush() ?: throw AssertionError("送信を開始できませんでした")).get(OP_TIMEOUT_SEC, TimeUnit.SECONDS)
+
+            expect("全員分の送信で残りも入る", 5, db.stock(second.toString(), itemId))
         }
     }
 
@@ -330,7 +348,7 @@ class Scenarios(private val plugin: MibTest, private val db: Db) {
         val latch = CountDownLatch(1)
         var result: StockResult? = null
 
-        ItemData.changeItemAmount(target, target, itemId, delta, "E2E") {
+        ItemData.changeItemAmount(target, target, itemId, delta, if (delta > 0) "AddItem" else "TakeItem") {
             result = it
             latch.countDown()
         }
@@ -368,22 +386,5 @@ class Scenarios(private val plugin: MibTest, private val db: Db) {
         if (!latch.await(OP_TIMEOUT_SEC, TimeUnit.SECONDS)) throw AssertionError("在庫設定がタイムアウトしました")
 
         return result
-    }
-
-    /** 在庫キューとログキューが空になるまで待つ(ログは非同期に書かれるため) */
-    private fun waitForQueues(timeoutMs: Long = 15_000) {
-
-        val deadline = System.currentTimeMillis() + timeoutMs
-
-        while (System.currentTimeMillis() < deadline) {
-            if (ItemData.getQueueSize() == 0 && Log.queueSize() == 0) {
-                //取り出し済みで実行中のものがあるため少し待つ
-                Thread.sleep(500)
-                if (ItemData.getQueueSize() == 0 && Log.queueSize() == 0) return
-            }
-            Thread.sleep(100)
-        }
-
-        throw AssertionError("キューが${timeoutMs}ms以内に空になりませんでした")
     }
 }

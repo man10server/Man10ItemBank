@@ -6,20 +6,39 @@ services:
     image: mysql:8.4
     environment:
       MYSQL_ROOT_PASSWORD: rootpw
-      MYSQL_DATABASE: itembank
-      MYSQL_USER: itembank
-      MYSQL_PASSWORD: itembank
-    # 移行前のスキーマと重複行を投入する
-    volumes:
-      - ./mysql-init:/docker-entrypoint-initdb.d:ro
+      # 空のデータベースから始める。テーブルは Man10MarketService が起動時に作る
+      MYSQL_DATABASE: man10_market
     # 開発機の既存MySQL(3306)とぶつからないようにする
     ports:
       - "13306:3306"
     healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uitembank -pitembank --silent"]
+      # 初期化中の一時的なサーバーを「起動済み」と見なさないよう、TCPで確かめる
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --protocol=tcp -uroot -prootpw --silent"]
       interval: 3s
       timeout: 5s
       retries: 40
+
+  # 在庫と銘柄を持つサービス。イメージは run.sh が Man10MarketService のリポジトリからビルドする
+  market:
+    image: man10-market-service:e2e
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      Database__Host: mysql
+      Database__Port: "3306"
+      Database__Name: man10_market
+      Database__User: root
+      Database__Password: rootpw
+      Database__AutoMigrate: "true"
+      # 倉庫の操作は銀行を使わないので、銀行は立てない
+      Bank__BaseUrl: http://bank.invalid:8080
+      Auth__ApiKeys__0__Key: e2e-key
+      Auth__ApiKeys__0__Name: e2e
+      Auth__ApiKeys__0__Scopes__0: admin
+    ports:
+      - "15036:8080"
+    depends_on:
+      mysql:
+        condition: service_healthy
 
   paper:
     image: itzg/minecraft-server:java21-graalvm
@@ -45,5 +64,4 @@ services:
     ports:
       - "25599:25565"
     depends_on:
-      mysql:
-        condition: service_healthy
+      - market

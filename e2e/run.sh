@@ -6,14 +6,17 @@
 #   ./e2e/run.sh --clean    サーバーデータも消してまっさらから実行
 #   ./e2e/run.sh --keep     終了後もコンテナを残す(ログを見たい時)
 #
-# 前提: docker / docker compose が使えること。初回は Paper と libraries の
-#       ダウンロードで外部通信が発生する。
+# 前提: docker / docker compose が使えること。初回は Paper のダウンロードで外部通信が発生する。
+#       Man10MarketService のリポジトリが、このリポジトリの隣(../Man10MarketService)にあること。
+#       別の場所にある場合は MARKET_SERVICE_DIR で指定する。
 #
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 cd "$HERE"
+
+MARKET_SERVICE_DIR="${MARKET_SERVICE_DIR:-$ROOT/../Man10MarketService}"
 
 CLEAN=0
 KEEP=0
@@ -26,8 +29,12 @@ for arg in "$@"; do
 done
 
 COMPOSE="docker compose"
-MYSQL="$COMPOSE exec -T mysql mysql -uitembank -pitembank itembank -N -B"
+MYSQL="$COMPOSE exec -T mysql mysql -h127.0.0.1 --protocol=tcp -uroot -prootpw man10_market -N -B"
 RCON="$COMPOSE exec -T paper rcon-cli"
+
+PENDING_UUID="99999999-9999-9999-9999-999999999999"
+COLLECT_UUID="88888888-8888-8888-8888-888888888888"
+SCENARIOS=16
 
 FAILURES=0
 
@@ -69,6 +76,18 @@ wait_for_server() {
 
 paper_logs() { $COMPOSE logs paper 2>/dev/null; }
 
+# ログに、指定した文字列が want 回以上出るまで待つ
+wait_for_log() {
+    local pattern="$1" want="${2:-1}" timeout="${3:-60}" start=$SECONDS
+    while (( SECONDS - start < timeout )); do
+        if [ "$(paper_logs | grep -c -- "$pattern" || true)" -ge "$want" ]; then
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+
 expect_sql() {
     local what="$1" expected="$2" sql="$3" actual
     actual=$($MYSQL -e "$sql" 2>/dev/null | tr -d '[:space:]')
@@ -79,10 +98,47 @@ expect_sql() {
     fi
 }
 
+# 在庫操作のシナリオを実行し、全て通ったかを確かめる
+run_scenarios() {
+    local what="$1"
+
+    rm -f data/mibtest-result.txt
+    $RCON mibtest run >/dev/null 2>&1
+
+    for _ in $(seq 1 120); do
+        [ -f data/mibtest-result.txt ] && grep -q 'RESULT' data/mibtest-result.txt && break
+        sleep 2
+    done
+
+    if [ -f data/mibtest-result.txt ] && grep -q "RESULT pass=$SCENARIOS fail=0" data/mibtest-result.txt; then
+        ok "$what: $(grep 'RESULT' data/mibtest-result.txt)"
+        return 0
+    fi
+
+    ng "$what: $(grep RESULT data/mibtest-result.txt 2>/dev/null || echo '結果なし')"
+    grep '^FAIL' data/mibtest-result.txt 2>/dev/null | sed 's/^/       /'
+    return 1
+}
+
+# プラグインからサービスへ到達できるようになるまで待つ
+wait_for_ping() {
+    local mark
+    mark=$(paper_logs | grep -c 'PING ok' || true)
+
+    for _ in $(seq 1 30); do
+        $RCON mibtest ping >/dev/null 2>&1
+        sleep 2
+        if [ "$(paper_logs | grep -c 'PING ok' || true)" -gt "$mark" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 ########################################
 # 1. ビルド
 ########################################
-step "プラグインをビルド"
+step "プラグインとサービスをビルド"
 
 if ! (cd "$ROOT" && ./gradlew build -q --console=plain); then
     ng "Man10ItemBank のビルドに失敗しました"
@@ -95,6 +151,17 @@ if ! (cd "$ROOT" && ./gradlew -p e2e/mibtest build -q --console=plain); then
     exit 1
 fi
 ok "MibTest-1.0.jar (kotlin-stdlib同梱)"
+
+if [ ! -f "$MARKET_SERVICE_DIR/Dockerfile" ]; then
+    ng "Man10MarketService が見つかりません: $MARKET_SERVICE_DIR (MARKET_SERVICE_DIR で指定してください)"
+    exit 1
+fi
+
+if ! docker build -q -t man10-market-service:e2e "$MARKET_SERVICE_DIR" >/dev/null; then
+    ng "Man10MarketService のイメージをビルドできませんでした"
+    exit 1
+fi
+ok "man10-market-service:e2e ($(cd "$MARKET_SERVICE_DIR" && git rev-parse --short HEAD 2>/dev/null || echo '?'))"
 
 ########################################
 # 2. サーバーデータの準備
@@ -110,6 +177,8 @@ fi
 
 # プラグインとワールドは毎回まっさらにする(DBはコンテナごと作り直される)
 rm -rf data/plugins data/world data/world_nether data/world_the_end data/logs
+# 以前の版が libraries: で取得したものを消す(今の版が取得していないことを確かめるため)
+rm -rf data/libraries/com/zaxxer
 rm -f data/mibtest-result.txt
 mkdir -p data/plugins/Man10ItemBank data/plugins/MibTest
 
@@ -119,9 +188,9 @@ cp plugin-config/Man10ItemBank-config.yml data/plugins/Man10ItemBank/config.yml
 ok "plugins/ を配置"
 
 ########################################
-# 3. 起動 (1回目) — スキーマ移行が走る
+# 3. 起動
 ########################################
-step "コンテナ起動 (1回目: スキーマ移行)"
+step "コンテナ起動"
 
 if ! $COMPOSE up -d; then
     ng "コンテナを起動できませんでした"
@@ -136,41 +205,20 @@ ok "サーバー起動完了"
 ########################################
 step "起動処理の検証"
 
-LOGS=$(paper_logs)
-
-if grep -q 'MySQL接続プールを初期化しました' <<<"$LOGS"; then
-    ok "MySQLへ接続しプールを初期化した"
+if wait_for_log 'Man10MarketService から価格を取得しています' 1 60; then
+    ok "サービスに接続し、価格の取得を始めた"
 else
-    ng "接続プールの初期化ログがありません"
+    ng "サービスへの接続を確認できませんでした"
+    $COMPOSE logs --tail 20 market
 fi
+
+LOGS=$(paper_logs)
 
 if grep -q 'Disabling Man10ItemBank' <<<"$LOGS"; then
     ng "Man10ItemBank が無効化されています"
     grep -E 'Man10ItemBank|SEVERE' <<<"$LOGS" | tail -20
 else
     ok "Man10ItemBank は無効化されていない"
-fi
-
-# plugin.yml の libraries: が実際に解決できたか (PRの未検証事項)
-if grep -q 'HikariCP' <<<"$LOGS"; then
-    ok "libraries: の HikariCP が解決された"
-else
-    ng "libraries: の解決を確認できませんでした"
-fi
-
-# JDBCドライバはPaper同梱のものが使われる。
-# libraries: に書いてもLibraryLoaderの親がサーバーなので効かず、
-# ダウンロードされるだけの無駄になる。再び宣言されたらここで気づける。
-# (Maven解決で降ってきた場合だけ .pom が並ぶので、それを目印にする)
-if find data/libraries/com/mysql -name 'mysql-connector-j-*.pom' 2>/dev/null | grep -q .; then
-    ng "mysql-connector-j が libraries: で取得されています(Paper同梱のものが使われるため不要)"
-    find data/libraries/com/mysql -name 'mysql-connector-j-*.pom' | sed 's/^/       /'
-else
-    ok "JDBCドライバはPaper同梱のものだけを使っている"
-fi
-
-if [ -d data/libraries/com/mysql ]; then
-    info "Paper同梱のドライバ: $(find data/libraries/com/mysql -name '*.jar' -exec basename {} \; | tr '\n' ' ')"
 fi
 
 if grep -q 'NoClassDefFoundError\|ClassNotFoundException' <<<"$LOGS"; then
@@ -180,141 +228,66 @@ else
     ok "クラス未解決のエラーなし"
 fi
 
-########################################
-# 5. スキーマ移行の検証
-########################################
-step "スキーマ移行の検証"
-
-if grep -q '重複した倉庫行を2組検出しました' <<<"$LOGS"; then
-    ok "重複行を検出した"
+# プラグインはDBに接続しないので、接続プールもドライバも要らない
+if [ -d data/libraries/com/zaxxer ]; then
+    ng "HikariCP が libraries: で取得されています(プラグインはDBに接続しないため不要)"
 else
-    ng "重複行の検出ログがありません"
+    ok "DB接続用のライブラリを取得していない"
 fi
 
-# 統合前の内訳がログに残っていること(手動復旧のため)
-if grep -q 'amounts=\[100,250,30\]' <<<"$LOGS"; then
-    ok "統合前の内訳をログに残した"
+if grep -q 'に拒否されました' <<<"$LOGS"; then
+    ng "API キーが拒否されています"
 else
-    ng "統合前の内訳がログにありません"
+    ok "API キーが受け付けられている"
 fi
-
-if grep -q 'スキーマ移行が完了しました' <<<"$LOGS"; then
-    ok "移行完了"
-else
-    ng "移行完了のログがありません"
-fi
-
-expect_sql "重複統合後の在庫 (100+250+30)" "380" \
-    "SELECT amount FROM item_storage WHERE uuid='11111111-1111-1111-1111-111111111111' AND item_id=1"
-expect_sql "重複統合後の在庫 (7+3)" "10" \
-    "SELECT amount FROM item_storage WHERE uuid='11111111-1111-1111-1111-111111111111' AND item_id=2"
-expect_sql "重複していない行は不変" "42" \
-    "SELECT amount FROM item_storage WHERE uuid='22222222-2222-2222-2222-222222222222' AND item_id=1"
-expect_sql "統合後の行数" "3" "SELECT COUNT(*) FROM item_storage"
-expect_sql "UNIQUE(uuid,item_id) が作られた" "1" \
-    "SELECT COUNT(*) FROM (SELECT index_name FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='item_storage' AND non_unique=0 GROUP BY index_name HAVING COUNT(*)=2 AND SUM(column_name='uuid')=1 AND SUM(column_name='item_id')=1) t"
-expect_sql "冗長な非UNIQUE索引は削除された" "0" \
-    "SELECT COUNT(*) FROM (SELECT index_name FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='item_storage' AND non_unique=1 GROUP BY index_name HAVING COUNT(*)=2 AND SUM(column_name='uuid')=1 AND SUM(column_name='item_id')=1) t"
-
-# 移行前スキーマには storage_log / system_log が無い。db.sqlから自動作成されること
-if grep -q 'テーブルを作成しました' <<<"$LOGS"; then
-    ok "欠けていたテーブルを db.sql から作成した"
-else
-    ng "テーブル自動作成のログがありません"
-fi
-
-expect_sql "storage_log が作成された" "1" \
-    "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='storage_log'"
-expect_sql "system_log が作成された" "1" \
-    "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='system_log'"
 
 ########################################
-# 6. 検証用アイテムの登録 → 再起動
+# 5. 銘柄の反映
 ########################################
-step "検証用アイテムを登録し、再起動で読み込ませる"
+step "他の経路で登録された銘柄が、再起動なしで反映されるか"
 
 $RCON mibtest seed >/dev/null 2>&1
 
-for _ in $(seq 1 20); do
-    if paper_logs | grep -q 'SEED inserted\|SEED already-present'; then break; fi
-    sleep 1
-done
-
-if paper_logs | grep -q 'SEED inserted\|SEED already-present'; then
+if wait_for_log 'SEED inserted\|SEED already-present' 1 20; then
     ok "item_index へ登録した"
 else
     ng "seed が完了しませんでした"
 fi
 
-# 再起動は onDisable → onEnable の検証も兼ねる
-$COMPOSE restart paper >/dev/null 2>&1
-wait_for_server 2 || exit 1
-ok "再起動完了"
-
-LOGS=$(paper_logs)
-
-# 移行済みなら Migration.run は重複チェックごと飛ばして早期に返る。
-# 2回目の起動で移行処理が再度走っていないことを、出現回数で確認する。
-MIGRATION_RUNS=$(grep -c 'スキーマ移行を開始します' <<<"$LOGS" || true)
-MERGE_RUNS=$(grep -c '重複した倉庫行を' <<<"$LOGS" || true)
-
-if [ "$MIGRATION_RUNS" = "1" ] && [ "$MERGE_RUNS" = "1" ]; then
-    ok "2回目の起動では移行が再実行されない(冪等)"
+# 別のゲームサーバーが銘柄を登録した場合と同じ。次の定期取得で読み込まれる
+if wait_for_log 'ItemIndexを読み込みました (1件)' 1 15; then
+    ok "再起動せずに銘柄を読み込んだ"
 else
-    ng "移行が複数回実行されています (開始=${MIGRATION_RUNS}回 統合=${MERGE_RUNS}回)"
+    ng "銘柄が読み込まれませんでした"
 fi
 
-expect_sql "再起動後も在庫は不変" "380" \
-    "SELECT amount FROM item_storage WHERE uuid='11111111-1111-1111-1111-111111111111' AND item_id=1"
-
 ########################################
-# 7. 在庫操作のシナリオ
+# 6. 在庫操作のシナリオ
 ########################################
 step "在庫操作の検証を実行"
 
-$RCON mibtest run >/dev/null 2>&1
-
-for _ in $(seq 1 120); do
-    [ -f data/mibtest-result.txt ] && grep -q 'RESULT' data/mibtest-result.txt && break
-    sleep 2
-done
-
-if [ -f data/mibtest-result.txt ] && grep -q 'RESULT' data/mibtest-result.txt; then
+if run_scenarios "在庫操作"; then
     echo
     sed 's/^/  /' data/mibtest-result.txt
     echo
-    RESULT_LINE=$(grep 'RESULT' data/mibtest-result.txt)
-    FAIL_COUNT=$(sed -E 's/.*fail=([0-9]+).*/\1/' <<<"$RESULT_LINE")
-    if [ "${FAIL_COUNT:-1}" = "0" ]; then
-        ok "$RESULT_LINE"
-    else
-        ng "$RESULT_LINE"
-    fi
-else
-    ng "検証結果が出力されませんでした"
-    $COMPOSE logs --tail 40 paper
 fi
 
 ########################################
-# 8. スループット (正常時)
+# 7. スループット (正常時)
 ########################################
 step "正常時のスループット"
 
 $RCON mibtest bench 300 >/dev/null 2>&1
-
-for _ in $(seq 1 60); do
-    paper_logs | grep -q 'BENCH count=300' && break
-    sleep 2
-done
+wait_for_log 'BENCH count=300' 1 120
 
 BENCH_OK=$(paper_logs | grep -m1 'BENCH count=300' || true)
 
 if [ -n "$BENCH_OK" ]; then
     info "${BENCH_OK#*BENCH }"
     HEALTHY_RATE=$(sed -E 's/.*perSec=([0-9-]+).*/\1/' <<<"$BENCH_OK")
-    # 想定は10 req/s。単一スレッドのキューがそれを大きく上回ること
+    # 想定は平常時 5〜10 req/s、集中時 30〜50 req/s
     if [ "${HEALTHY_RATE:-0}" -ge 50 ]; then
-        ok "正常時は ${HEALTHY_RATE} 件/秒 (想定10 req/s に対して十分)"
+        ok "正常時は ${HEALTHY_RATE} 件/秒 (想定の集中時 50 req/s 以上)"
     else
         ng "正常時のスループットが低すぎます (${HEALTHY_RATE} 件/秒)"
     fi
@@ -328,148 +301,173 @@ else
 fi
 
 ########################################
-# 9. DB停止中の挙動と応答時間
+# 8. 応答が無い間に送った操作
 ########################################
-step "DB停止中の挙動"
+step "サービスが応答しない間に送った操作が、二重に実行されないか"
 
-$COMPOSE stop mysql >/dev/null 2>&1
+# 一時停止中も接続は確立するので、要求は送られるが応答が返らない(結果が分からない状態になる)
+$COMPOSE pause market >/dev/null 2>&1
 
-OUTAGE_START=$SECONDS
+$RCON mibtest pending >/dev/null 2>&1
+
+if wait_for_log '同じ requestId で再送します' 1 30; then
+    ok "応答が無いことを検出し、再送に切り替えた"
+else
+    ng "再送に切り替わりませんでした"
+fi
+
+# paper_logs | grep -q は、一致した時点で grep が先に終わり、pipefail で失敗扱いになるので使わない
+LOGS=$(paper_logs)
+
+if grep -q 'PENDING done' <<<"$LOGS"; then
+    ng "結果が分からないうちに、操作を確定させています"
+else
+    ok "結果が分かるまで、操作を確定させていない"
+fi
+
+$COMPOSE unpause market >/dev/null 2>&1
+
+if wait_for_log 'PENDING done Updated(amount=7)' 1 60; then
+    ok "サービスの再開後に、結果が確定した"
+else
+    ng "再開後も結果が確定しませんでした: $(paper_logs | grep 'PENDING done' | tail -1)"
+fi
+
+# 最初の要求と再送の両方がサービスに届いても、加算は1回だけであること
+expect_sql "在庫は1回分だけ増えている" "7" \
+    "SELECT COALESCE(SUM(amount), 0) FROM item_storage WHERE uuid='$PENDING_UUID'"
+expect_sql "台帳の行も1件だけ" "1" \
+    "SELECT COUNT(*) FROM storage_log WHERE target_uuid='$PENDING_UUID'"
+
+if wait_for_ping; then
+    ok "再開後、プラグインからサービスへ到達できる"
+else
+    ng "再開後もプラグインからサービスへ到達できませんでした"
+fi
+
+########################################
+# 9. サービス停止中の挙動
+########################################
+step "サービス停止中の挙動"
+
+$COMPOSE stop market >/dev/null 2>&1
+
 $RCON mibtest run >/dev/null 2>&1
-
-for _ in $(seq 1 60); do
-    paper_logs | grep -q 'RESULT pass=' && break
-    sleep 2
-done
+wait_for_log 'RESULT pass=' 2 120
 
 OUTAGE_LOGS=$(paper_logs)
 
-if grep -qE 'DBへ接続できません' <<<"$OUTAGE_LOGS"; then
-    ok "DB断を検出してエラーとして扱った"
-    # 1操作あたりの待ち時間 = connectionTimeoutMs × (maxRetry + 1) ≒ 3秒
-    FIRST_FAIL=$(grep -m1 -oE 'DBへ接続できません: [^/]*' <<<"$OUTAGE_LOGS")
-    info "${FIRST_FAIL:-}"
+if grep -q 'Man10MarketService に接続できません' <<<"$OUTAGE_LOGS"; then
+    ok "サービスに接続できないことを検出した"
 else
-    ng "DB断のエラーログがありません"
+    ng "接続できないことを示すログがありません"
 fi
 
-# 原因が埋もれず、スタックトレースが操作ごとに繰り返されないこと
-if grep -qE 'DBへ接続できません: (UnknownHostException|CommunicationsException|ConnectException|SQLTransientConnectionException|EOFException|SocketTimeoutException)' <<<"$OUTAGE_LOGS"; then
-    ok "根本原因をログの1行目に出している"
-else
-    ng "根本原因が要約されていません"
-fi
-
-TRACE_COUNT=$(grep -c 'com.mysql.cj.exceptions.ExceptionFactory.createException' <<<"$OUTAGE_LOGS" || true)
-if [ "$TRACE_COUNT" -le 6 ]; then
-    ok "スタックトレースの繰り返しが抑制されている (${TRACE_COUNT}回)"
-else
-    ng "スタックトレースが繰り返し出ています (${TRACE_COUNT}回)"
-fi
-
-if $COMPOSE ps --status running --format '{{.Service}}' 2>/dev/null | grep -qx paper; then
-    ok "DB断でもサーバーは動き続けている"
-else
-    ng "DB断でサーバーが停止しました"
-fi
-
-# サーキットブレーカーが開き、失敗が即座に返ること。
-# 1件ずつタイムアウトを待っていると 300件 × 1秒 で詰まる
+# 続けて失敗したら、1件ずつタイムアウトを待たずに即座に失敗させる
 if grep -q '即座に失敗させます' <<<"$OUTAGE_LOGS"; then
     ok "連続失敗を検出して即時失敗へ切り替えた"
 else
     ng "サーキットブレーカーが作動していません"
 fi
 
-$RCON mibtest bench 300 >/dev/null 2>&1
+if grep -q 'Man10MarketService から価格を取得できません' <<<"$OUTAGE_LOGS"; then
+    ok "価格を取得できないことをログに出した"
+else
+    ng "価格を取得できないことを示すログがありません"
+fi
 
-for _ in $(seq 1 60); do
-    paper_logs | grep -c 'BENCH count=300' | grep -qv '^1$' && break
-    sleep 2
-done
+if $COMPOSE ps --status running --format '{{.Service}}' 2>/dev/null | grep -qx paper; then
+    ok "サービスが落ちていてもサーバーは動き続けている"
+else
+    ng "サービスの停止でサーバーが停止しました"
+fi
+
+$RCON mibtest bench 300 >/dev/null 2>&1
+wait_for_log 'BENCH count=300' 2 120
 
 OUTAGE_BENCH=$(paper_logs | grep 'BENCH count=300' | tail -1)
 
 if [ -n "$OUTAGE_BENCH" ]; then
     info "${OUTAGE_BENCH#*BENCH }"
     OUTAGE_RATE=$(sed -E 's/.*perSec=([0-9-]+).*/\1/' <<<"$OUTAGE_BENCH")
-    # ブレーカーが無いと 1件1秒 = 1件/秒 になり、10 req/s の流入で詰まる
     if [ "${OUTAGE_RATE:-0}" -ge 50 ]; then
-        ok "DB断中でも ${OUTAGE_RATE} 件/秒で捌けている (キューが詰まらない)"
+        ok "停止中でも ${OUTAGE_RATE} 件/秒で失敗を返せている (詰まらない)"
     else
-        ng "DB断中の処理が遅く、キューが詰まります (${OUTAGE_RATE} 件/秒)"
+        ng "停止中の処理が遅く、操作が詰まります (${OUTAGE_RATE} 件/秒)"
     fi
-    if grep -q 'queue=0' <<<"$OUTAGE_BENCH"; then
-        ok "キューが残っていない"
+    if grep -q 'ok=0 ' <<<"$OUTAGE_BENCH" && grep -q 'queue=0' <<<"$OUTAGE_BENCH"; then
+        ok "全て失敗として返り、処理中の操作が残っていない"
     else
-        ng "キューが残っています: $OUTAGE_BENCH"
+        ng "停止中のはずが成功した操作、または残っている操作があります: $OUTAGE_BENCH"
     fi
 else
-    ng "DB断中のベンチ結果が出ませんでした"
+    ng "停止中のベンチ結果が出ませんでした"
 fi
 
-$COMPOSE start mysql >/dev/null 2>&1
-for _ in $(seq 1 40); do
-    $MYSQL -e "SELECT 1" >/dev/null 2>&1 && break
-    sleep 2
-done
+$COMPOSE start market >/dev/null 2>&1
 
-# MySQLが起きていても、JVMはホスト名の解決失敗を数秒キャッシュしている
-# (networkaddress.cache.negative.ttl 既定10秒)。
-# プラグイン自身のプール経由で到達できるまで待つ
-PING_MARK=$(paper_logs | grep -c 'PING ok' || true)
-RECOVERED=0
-
-for _ in $(seq 1 30); do
-    $RCON mibtest ping >/dev/null 2>&1
-    sleep 2
-    if [ "$(paper_logs | grep -c 'PING ok' || true)" -gt "$PING_MARK" ]; then
-        RECOVERED=1
-        break
-    fi
-done
-
-if [ "$RECOVERED" -eq 1 ]; then
-    ok "DB復帰をプラグイン側から確認した"
+if wait_for_ping; then
+    ok "サービスの復帰をプラグイン側から確認した"
 else
-    ng "DB復帰後もプラグインからDBへ到達できませんでした"
+    ng "サービスの復帰後もプラグインから到達できませんでした"
 fi
 
-rm -f data/mibtest-result.txt
-$RCON mibtest run >/dev/null 2>&1
+LOGS=$(paper_logs)
 
-for _ in $(seq 1 120); do
-    [ -f data/mibtest-result.txt ] && grep -q 'RESULT' data/mibtest-result.txt && break
-    sleep 2
-done
-
-if [ -f data/mibtest-result.txt ] && grep -q 'RESULT pass=15 fail=0' data/mibtest-result.txt; then
-    ok "DB復帰後に全シナリオが再び通る"
+if grep -q 'Man10MarketService への接続が復帰しました' <<<"$LOGS"; then
+    ok "復帰したことをログに出した"
 else
-    ng "DB復帰後に検証が通りませんでした: $(grep RESULT data/mibtest-result.txt 2>/dev/null || echo '結果なし')"
-    grep '^FAIL' data/mibtest-result.txt 2>/dev/null | sed 's/^/       /'
+    ng "復帰のログがありません"
 fi
+
+run_scenarios "サービス復帰後に全シナリオが再び通る"
 
 ########################################
-# 10. 停止時のドレイン
+# 10. 再起動と停止
 ########################################
-step "停止時にキューが処理し切られるか"
+step "再起動しても銘柄を読み込み直し、停止時に溜めた分を送るか"
+
+# 自動回収の溜め置きに入れたまま止める。停止時に送られること
+$RCON mibtest collect >/dev/null 2>&1
+wait_for_log 'COLLECT added' 1 20
+
+# 再起動は onDisable → onEnable の検証も兼ねる
+$COMPOSE restart paper >/dev/null 2>&1
+wait_for_server 2 || exit 1
+ok "再起動完了"
+
+expect_sql "停止時に、自動回収で溜めた分が倉庫に入った" "64" \
+    "SELECT COALESCE(SUM(amount), 0) FROM item_storage WHERE uuid='$COLLECT_UUID'"
+
+if wait_for_log 'ItemIndexを読み込みました (1件)' 2 60; then
+    ok "再起動後に銘柄を読み込み直した"
+else
+    ng "再起動後に銘柄が読み込まれませんでした"
+fi
+
+run_scenarios "再起動後に全シナリオが通る"
 
 $COMPOSE stop paper >/dev/null 2>&1
 
 LOGS=$(paper_logs)
 
-if grep -q '未処理の在庫操作が' <<<"$LOGS"; then
-    ng "停止時に未処理の在庫操作が残りました"
-    grep '未処理の在庫操作が' <<<"$LOGS" | tail -3
+if grep -q '結果を確認できないまま停止します' <<<"$LOGS"; then
+    ng "停止時に、結果を確認できない操作が残りました"
+    grep '結果を確認できないまま停止します' <<<"$LOGS" | tail -3
 else
-    ok "未処理の在庫操作は残らなかった"
+    ok "結果を確認できない操作は残らなかった"
 fi
 
-if grep -q 'ログ[0-9]*件を書き込めませんでした' <<<"$LOGS"; then
-    ng "停止時に書き込めなかったログがあります"
+if grep -q '確認できないまま停止します\|自動回収の未確認分' <<<"$LOGS"; then
+    ng "停止時に、送れなかった自動回収があります"
 else
-    ok "書き込めなかったログは無い"
+    ok "送れなかった自動回収は無い"
+fi
+
+if grep -q '以内に完了しませんでした' <<<"$LOGS"; then
+    ng "停止処理が時間内に終わりませんでした"
+else
+    ok "停止処理が時間内に終わった"
 fi
 
 ########################################

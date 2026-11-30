@@ -7,8 +7,14 @@ import org.bukkit.command.CommandSender
 import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.java.JavaPlugin
 import red.man10.man10itembank.ItemData
+import red.man10.man10itembank.Man10ItemBank
+import red.man10.man10itembank.StockResult
 import red.man10.man10itembank.util.Utility
 import java.io.File
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Man10ItemBank の在庫操作を実サーバー上で検証するための、e2e専用プラグイン。
@@ -20,6 +26,14 @@ import java.io.File
  */
 class MibTest : JavaPlugin(), CommandExecutor {
 
+    companion object {
+        /** 「応答が無い間に送った操作」の検証で使う、決め打ちのプレイヤー。run.sh がDBを照合する */
+        val PENDING_UUID: UUID = UUID.fromString("99999999-9999-9999-9999-999999999999")
+
+        /** 「停止時に自動回収が送られる」の検証で使う、決め打ちのプレイヤー */
+        val COLLECT_UUID: UUID = UUID.fromString("88888888-8888-8888-8888-888888888888")
+    }
+
     lateinit var db: Db
         private set
 
@@ -29,15 +43,18 @@ class MibTest : JavaPlugin(), CommandExecutor {
     private val resultFile: File
         get() = File(server.worldContainer, "mibtest-result.txt")
 
+    private val itemKey: String
+        get() = config.getString("item.key") ?: "e2e_diamond"
+
     override fun onEnable() {
 
         saveDefaultConfig()
 
         val host = config.getString("mysql.host") ?: "mysql"
         val port = config.getInt("mysql.port", 3306)
-        val database = config.getString("mysql.db") ?: "itembank"
-        val user = config.getString("mysql.user") ?: "itembank"
-        val pass = config.getString("mysql.pass") ?: "itembank"
+        val database = config.getString("mysql.db") ?: "man10_market"
+        val user = config.getString("mysql.user") ?: "root"
+        val pass = config.getString("mysql.pass") ?: "rootpw"
 
         db = Db(
             "jdbc:mysql://$host:$port/$database?sslMode=DISABLED&allowPublicKeyRetrieval=true" +
@@ -63,55 +80,67 @@ class MibTest : JavaPlugin(), CommandExecutor {
 
             "bench" -> bench(sender, args.getOrNull(1)?.toIntOrNull() ?: 100)
 
-            "status" -> sender.sendMessage(
-                "itemQueue=${ItemData.getQueueSize()} " +
-                        "logQueue=${red.man10.man10itembank.Log.queueSize()} " +
+            "pending" -> pending(sender)
+
+            "collect" -> collect(sender)
+
+            "status" -> logger.info(
+                "STATUS queue=${ItemData.getQueueSize()} " +
+                        "autoCollect=${Man10ItemBank.autoCollector.pendingCount} " +
                         "indexSize=${ItemData.getItemIndexMap().size}"
             )
 
             else -> {
-                sender.sendMessage("/mibtest seed   : 検証用アイテムを item_index へ登録する(要サーバー再起動)")
-                sender.sendMessage("/mibtest run    : 在庫操作の検証を実行する")
-                sender.sendMessage("/mibtest ping   : プラグインのプール経由でDBへ到達できるか確かめる")
-                sender.sendMessage("/mibtest status : キューの状態を表示する")
+                sender.sendMessage("/mibtest seed    : 検証用アイテムを item_index へ登録する")
+                sender.sendMessage("/mibtest run     : 在庫操作の検証を実行する")
+                sender.sendMessage("/mibtest ping    : プラグインからサービスへ到達できるか確かめる")
+                sender.sendMessage("/mibtest bench   : 在庫操作を連続で投げて速さを測る")
+                sender.sendMessage("/mibtest pending : 在庫の追加を1件投げ、結果が確定したらログに出す")
+                sender.sendMessage("/mibtest collect : 自動回収の溜め置きに追加する(送信はしない)")
+                sender.sendMessage("/mibtest status  : 処理中の件数と、読み込んだ銘柄の数をログに出す")
             }
         }
 
         return true
     }
 
-    /**
-     * 在庫操作を連続で投げ、キューが捌ける速さを測る。
-     *
-     * 在庫処理は単一スレッドなので、ここが流入レートを下回るとキューが伸び続ける。
-     * DBが落ちている状態で走らせると、失敗経路の速さ(＝詰まらないか)が分かる。
-     */
-    private fun bench(sender: CommandSender, count: Int) {
+    private fun itemIdOrNull(what: String): Int? {
 
-        val itemKey = config.getString("item.key") ?: "e2e_diamond"
         val itemId = ItemData.getID(itemKey)
 
         if (itemId == -1) {
-            logger.warning("BENCH ng (item_key=$itemKey が未読み込み)")
-            return
+            logger.warning("$what ng (item_key=$itemKey が未読み込み)")
+            return null
         }
 
-        val uuid = java.util.UUID.randomUUID()
-        val done = java.util.concurrent.CountDownLatch(count)
-        val ok = java.util.concurrent.atomic.AtomicInteger(0)
+        return itemId
+    }
+
+    /**
+     * 在庫操作を連続で投げ、捌ける速さを測る。
+     *
+     * サービスが落ちている状態で走らせると、失敗経路の速さ(＝詰まらないか)が分かる。
+     */
+    private fun bench(sender: CommandSender, count: Int) {
+
+        val itemId = itemIdOrNull("BENCH") ?: return
+
+        val uuid = UUID.randomUUID()
+        val done = CountDownLatch(count)
+        val ok = AtomicInteger(0)
 
         val started = System.nanoTime()
 
-        //キューへの投入自体はメインスレッドから一気に行う
+        //投入自体はメインスレッドから一気に行う
         repeat(count) {
-            ItemData.changeItemAmount(uuid, uuid, itemId, 1, "Bench") { result ->
-                if (result is red.man10.man10itembank.StockResult.Updated) ok.incrementAndGet()
+            ItemData.changeItemAmount(null, uuid, itemId, 1, "AddItem") { result ->
+                if (result is StockResult.Updated) ok.incrementAndGet()
                 done.countDown()
             }
         }
 
         Thread({
-            val finished = done.await(120, java.util.concurrent.TimeUnit.SECONDS)
+            val finished = done.await(120, TimeUnit.SECONDS)
             val elapsedMs = (System.nanoTime() - started) / 1_000_000
             val perSec = if (elapsedMs > 0) count * 1000L / elapsedMs else -1
 
@@ -125,27 +154,51 @@ class MibTest : JavaPlugin(), CommandExecutor {
     }
 
     /**
-     * プラグイン自身のコネクションプール経由でDBに到達できるかを見る。
+     * プラグインからサービスへ到達できるかを見る。
      *
-     * MySQLが復帰していても、JVMがホスト名の解決失敗を数秒キャッシュしているため
+     * サービスが復帰していても、JVMがホスト名の解決失敗を数秒キャッシュしているため
      * すぐには繋がらないことがある。検証の開始前にこれで待てるようにしておく。
      */
     private fun ping(sender: CommandSender) {
 
-        val itemKey = config.getString("item.key") ?: "e2e_diamond"
-        val itemId = ItemData.getID(itemKey)
+        val itemId = itemIdOrNull("PING") ?: return
 
-        if (itemId == -1) {
-            logger.warning("PING ng (item_key=$itemKey が未読み込み)")
-            return
-        }
-
-        ItemData.getItemAmount(java.util.UUID.randomUUID(), itemId) { amount ->
+        ItemData.getItemAmount(UUID.randomUUID(), itemId) { amount ->
             //getItemAmount は失敗時に -1 を返す
             if (amount >= 0) logger.info("PING ok") else logger.warning("PING ng")
         }
 
         sender.sendMessage("ping を投げました")
+    }
+
+    /**
+     * 在庫の追加を1件だけ投げ、結果が確定した時点でログに出す。
+     *
+     * サービスを一時停止した状態で呼ぶと、応答が無いので結果が確定せず、
+     * 再開した後に同じ requestId の再送で確定する。その間に二重に加算されないことを run.sh が照合する。
+     */
+    private fun pending(sender: CommandSender) {
+
+        val itemId = itemIdOrNull("PENDING") ?: return
+
+        logger.info("PENDING started")
+
+        ItemData.changeItemAmount(null, PENDING_UUID, itemId, 7, "AddItem") { result ->
+            logger.info("PENDING done $result")
+        }
+
+        sender.sendMessage("pending を投げました")
+    }
+
+    /** 自動回収の溜め置きに追加する。送信はしないので、停止時に送られることを確かめられる */
+    private fun collect(sender: CommandSender) {
+
+        val itemId = itemIdOrNull("COLLECT") ?: return
+
+        Man10ItemBank.autoCollector.add(COLLECT_UUID, "E2ECollect", itemId, 64)
+        logger.info("COLLECT added pending=${Man10ItemBank.autoCollector.pendingCount}")
+
+        sender.sendMessage("collect を追加しました")
     }
 
     ////////////////////////////////
@@ -155,12 +208,13 @@ class MibTest : JavaPlugin(), CommandExecutor {
     /**
      * 検証用アイテムを item_index に直接INSERTする。
      *
-     * ItemData.registerItem は Player を要求し、ItemIndex の再読込も private なので、
-     * SQLで入れてからサーバーを再起動して読み込ませる。
+     * ItemData.registerItem は Player を要求するため、SQLで入れる。
+     * 別のゲームサーバーが銘柄を登録した場合と同じ状況になり、
+     * 再起動しなくても、次の定期取得で読み込まれることを確かめられる。
      */
     private fun seed(sender: CommandSender) {
 
-        val itemKey = config.getString("item.key") ?: "e2e_diamond"
+        val itemKey = itemKey
 
         //ItemStackのシリアライズはメインスレッドで行う
         val base64 = runCatching { Utility.itemToBase64(ItemStack(Material.DIAMOND)) }.getOrElse {
@@ -202,7 +256,7 @@ class MibTest : JavaPlugin(), CommandExecutor {
             return
         }
 
-        val itemKey = config.getString("item.key") ?: "e2e_diamond"
+        val itemKey = itemKey
 
         running = true
         resultFile.delete()
