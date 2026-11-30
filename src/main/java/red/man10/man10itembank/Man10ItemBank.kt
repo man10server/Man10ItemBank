@@ -2,8 +2,8 @@ package red.man10.man10itembank
 
 import org.bukkit.plugin.java.JavaPlugin
 import red.man10.man10itembank.menu.MenuFramework
-import red.man10.man10itembank.util.Database
-import red.man10.man10itembank.util.Migration
+import red.man10.man10itembank.service.MarketServiceClient
+import red.man10.man10itembank.service.RequestSender
 import java.util.UUID
 
 class Man10ItemBank : JavaPlugin() {
@@ -13,7 +13,7 @@ class Man10ItemBank : JavaPlugin() {
         var allowAutoCollectUsers = mutableListOf<UUID>()
     }
 
-    private var database: Database? = null
+    private var client: MarketServiceClient? = null
 
     override fun onEnable() {
         // Plugin startup logic
@@ -22,32 +22,23 @@ class Man10ItemBank : JavaPlugin() {
 
         saveDefaultConfig()
 
-        val db = Database(this, "Man10ItemBank")
-
-        // DBが使えない状態で動かすとアイテムの消失・複製に直結するため、ここで起動を止める
-        if (!db.connect()) {
-            logger.severe("MySQLに接続できないためMan10ItemBankを無効化します。config.ymlを確認してください")
-            server.pluginManager.disablePlugin(this)
-            return
+        if (!config.isConfigurationSection("service")) {
+            logger.warning(
+                "config.yml に service の設定がありません。既定の接続先(http://localhost:5036、APIキーなし)を使います"
+            )
         }
 
-        database = db
+        // 在庫と銘柄は Man10MarketService が持っている。
+        // サービスに繋がらなくても起動し、繋がるまでの操作は「接続できません」として断る
+        val client = MarketServiceClient(
+            MarketServiceClient.Settings.from(config.getConfigurationSection("service")), logger
+        )
+        this.client = client
 
-        // UNIQUE(uuid, item_id) が無いと原子的な在庫操作が成立しないため、
-        // 移行が完了するまで起動させない
-        if (!Migration.run(db, logger, config.getBoolean("mysql.autoMigrate", true))) {
-            logger.severe("スキーマ移行が完了していないためMan10ItemBankを無効化します")
-            server.pluginManager.disablePlugin(this)
-            return
-        }
-
-        Log.start(this, db)
-
-        if (!ItemData.start(this, db)) {
-            logger.severe("ItemIndexを読み込めないためMan10ItemBankを無効化します")
-            server.pluginManager.disablePlugin(this)
-            return
-        }
+        ItemData.start(
+            this, client, RequestSender(client, logger),
+            config.getLong("service.syncIntervalMs", 1_000L).coerceAtLeast(200L)
+        )
 
         MenuFramework.setup(this)
 
@@ -66,12 +57,11 @@ class Man10ItemBank : JavaPlugin() {
         // 自動回収キャッシュはここで明示的に流す
         ItemData.flushAllCaches()
 
-        // キューを処理し切ってからプールを閉じる(順序が逆だと未処理分が全て失敗する)
+        // 送った要求の結果を受け取り切ってから通信を閉じる(順序が逆だと、実行中の要求の結果が分からなくなる)
         ItemData.shutdown()
-        Log.shutdown()
         Event.shutdown()
 
-        database?.shutdown()
-        database = null
+        client?.shutdown()
+        client = null
     }
 }
