@@ -244,7 +244,7 @@ object Command : CommandExecutor {
 
             "unregister" ->{
                 if (args.size != 2){
-                    sendError(sender,"/mib unregister <id>")
+                    sendError(sender,"/mibop unregister <id>")
                     return
                 }
 
@@ -286,7 +286,7 @@ object Command : CommandExecutor {
             "item" ->{
 
                 if (args.size != 2){
-                    sendError(sender,"/mib item <id>")
+                    sendError(sender,"/mibop item <id>")
                     return
                 }
 
