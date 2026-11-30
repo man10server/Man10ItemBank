@@ -6,6 +6,7 @@ import red.man10.man10itembank.service.MarketServiceClient
 import red.man10.man10itembank.service.RequestSender
 import red.man10.man10itembank.util.Utility
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 class Man10ItemBank : JavaPlugin() {
 
@@ -13,7 +14,8 @@ class Man10ItemBank : JavaPlugin() {
         private const val AUTO_COLLECT_SHUTDOWN_TIMEOUT_MS = 10_000L
 
         lateinit var plugin: JavaPlugin
-        var allowAutoCollectUsers = mutableListOf<UUID>()
+        // 同じプレイヤーを二重に持たないよう、リストではなく集合にする
+        val allowAutoCollectUsers: MutableSet<UUID> = ConcurrentHashMap.newKeySet()
         lateinit var autoCollector: AutoCollector
 
         /** Man10MarketService との通信。同じサービスを使う他のプラグイン(Man10Market)も、これを共有する */
@@ -104,7 +106,6 @@ class Man10ItemBank : JavaPlugin() {
 
         // 送った要求の結果を受け取り切ってから通信を閉じる(順序が逆だと、実行中の要求の結果が分からなくなる)
         ItemData.shutdown()
-        Event.shutdown()
 
         client.shutdown()
     }

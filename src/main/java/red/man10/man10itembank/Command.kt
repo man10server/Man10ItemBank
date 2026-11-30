@@ -25,16 +25,18 @@ object Command : CommandExecutor {
             if (sender !is Player)return false
             if (!Utility.hasUserPermission(sender))return false
 
+            //引数の数を確かめる前に見る(/ipay cancel は引数が1個)
+            if (args.isNotEmpty() && args[0] == "cancel"){
+                itemPayMap.remove(sender.uniqueId)
+                sendMsg(sender,"§d§lアイテムペイをキャンセルしました")
+                return true
+            }
+
             //ipay sender amount
             if (args.size != 2){
                 sendMsg(sender,"§d§l/ipay <送る相手> <個数> : アイテムバンクのアイテムを送ります")
                 sendMsg(sender,"§d§lコマンドを打つとアイテムを選ぶメニューが開きます")
-                return true
-            }
-
-            if (args[0] == "cancel"){
-                itemPayMap.remove(sender.uniqueId)
-                sendMsg(sender,"§d§アイテムペイをキャンセルしました")
+                sendMsg(sender,"§d§l/ipay cancel : 送るのをやめます")
                 return true
             }
 
@@ -157,6 +159,13 @@ object Command : CommandExecutor {
     }
 
 
+    /**
+     * 名前からプレイヤーのUUIDを引く。オフラインでも、このサーバーに入ったことがあれば引ける。
+     * 入ったことのない名前は引かない(Mojang への問い合わせで処理が止まりうるため)。
+     */
+    private fun findPlayerUuid(name: String): UUID? =
+        Bukkit.getPlayer(name)?.uniqueId ?: Bukkit.getOfflinePlayerIfCached(name)?.uniqueId
+
     //運営コマンド向けに、在庫不足とそれ以外の失敗を区別して伝える
     private fun reportStockResult(sender: CommandSender, result: StockResult){
 
@@ -238,7 +247,7 @@ object Command : CommandExecutor {
 
             "unregister" ->{
                 if (args.size != 2){
-                    sendError(sender,"/mib unregister <id>")
+                    sendError(sender,"/mibop unregister <id>")
                     return
                 }
 
@@ -275,7 +284,7 @@ object Command : CommandExecutor {
             "item" ->{
 
                 if (args.size != 2){
-                    sendError(sender,"/mib item <id>")
+                    sendError(sender,"/mibop item <id>")
                     return
                 }
 
@@ -310,12 +319,12 @@ object Command : CommandExecutor {
                 }
 
                 val order = if (sender !is Player)null else sender.uniqueId
-                val p = Bukkit.getPlayer(args[1])
+                val uuid = findPlayerUuid(args[1])
                 val id = args[2].toIntOrNull()
                 val amount = args[3].toIntOrNull()
 
-                if (p==null){
-                    sendError(sender,"プレイヤーがオフラインです")
+                if (uuid==null){
+                    sendError(sender,"プレイヤーが見つかりません(このサーバーに入ったことのあるプレイヤーを指定してください)")
                     return
                 }
 
@@ -324,7 +333,7 @@ object Command : CommandExecutor {
                     return
                 }
 
-                ItemData.changeItemAmount(order,p.uniqueId,id,amount,"OpAddItem") {
+                ItemData.changeItemAmount(order,uuid,id,amount,"OpAddItem") {
                     reportStockResult(sender,it)
                 }
             }
@@ -337,12 +346,12 @@ object Command : CommandExecutor {
                 }
 
                 val order = if (sender !is Player)null else sender.uniqueId
-                val p = Bukkit.getPlayer(args[1])
+                val uuid = findPlayerUuid(args[1])
                 val id = args[2].toIntOrNull()
                 val amount = args[3].toIntOrNull()
 
-                if (p==null){
-                    sendError(sender,"プレイヤーがオフラインです")
+                if (uuid==null){
+                    sendError(sender,"プレイヤーが見つかりません(このサーバーに入ったことのあるプレイヤーを指定してください)")
                     return
                 }
 
@@ -351,7 +360,7 @@ object Command : CommandExecutor {
                     return
                 }
 
-                ItemData.changeItemAmount(order,p.uniqueId,id,-amount,"OpTakeItem") {
+                ItemData.changeItemAmount(order,uuid,id,-amount,"OpTakeItem") {
                     reportStockResult(sender,it)
                 }
             }
@@ -364,12 +373,12 @@ object Command : CommandExecutor {
                 }
 
                 val order = if (sender !is Player)null else sender.uniqueId
-                val p = Bukkit.getPlayer(args[1])
+                val uuid = findPlayerUuid(args[1])
                 val id = args[2].toIntOrNull()
                 val amount = args[3].toIntOrNull()
 
-                if (p==null){
-                    sendError(sender,"プレイヤーがオフラインです")
+                if (uuid==null){
+                    sendError(sender,"プレイヤーが見つかりません(このサーバーに入ったことのあるプレイヤーを指定してください)")
                     return
                 }
 
@@ -378,7 +387,7 @@ object Command : CommandExecutor {
                     return
                 }
 
-                ItemData.setItemAmount(order,p.uniqueId,id,amount) {
+                ItemData.setItemAmount(order,uuid,id,amount) {
 
                     if (it == null){
                         sendError(sender,"失敗！")
@@ -399,11 +408,11 @@ object Command : CommandExecutor {
                     return
                 }
 
-                val p = Bukkit.getPlayer(args[1])
+                val uuid = findPlayerUuid(args[1])
                 val id = args[2].toIntOrNull()
 
-                if (p==null){
-                    sendError(sender,"プレイヤーがオフラインです")
+                if (uuid==null){
+                    sendError(sender,"プレイヤーが見つかりません(このサーバーに入ったことのあるプレイヤーを指定してください)")
                     return
                 }
 
@@ -412,7 +421,7 @@ object Command : CommandExecutor {
                     return
                 }
 
-                ItemData.getItemAmount(p.uniqueId,id) {
+                ItemData.getItemAmount(uuid,id) {
 
                     if (it == -1){
                         sendError(sender,"失敗！")
