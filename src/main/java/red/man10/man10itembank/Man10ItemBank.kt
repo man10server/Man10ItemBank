@@ -71,7 +71,6 @@ class Man10ItemBank : JavaPlugin() {
         // キューを処理し切ってからプールを閉じる(順序が逆だと未処理分が全て失敗する)
         ItemData.shutdown()
         Log.shutdown()
-        Event.shutdown()
 
         database?.shutdown()
         database = null
