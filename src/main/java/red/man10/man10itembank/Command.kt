@@ -25,16 +25,18 @@ object Command : CommandExecutor {
             if (sender !is Player)return false
             if (!Utility.hasUserPermission(sender))return false
 
+            //引数の数を確かめる前に見る(/ipay cancel は引数が1個)
+            if (args.isNotEmpty() && args[0] == "cancel"){
+                itemPayMap.remove(sender.uniqueId)
+                sendMsg(sender,"§d§lアイテムペイをキャンセルしました")
+                return true
+            }
+
             //ipay sender amount
             if (args.size != 2){
                 sendMsg(sender,"§d§l/ipay <送る相手> <個数> : アイテムバンクのアイテムを送ります")
                 sendMsg(sender,"§d§lコマンドを打つとアイテムを選ぶメニューが開きます")
-                return true
-            }
-
-            if (args[0] == "cancel"){
-                itemPayMap.remove(sender.uniqueId)
-                sendMsg(sender,"§d§アイテムペイをキャンセルしました")
+                sendMsg(sender,"§d§l/ipay cancel : 送るのをやめます")
                 return true
             }
 
