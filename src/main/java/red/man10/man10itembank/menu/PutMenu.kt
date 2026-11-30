@@ -7,6 +7,7 @@ import org.bukkit.inventory.Inventory
 import red.man10.man10itembank.ItemData
 import red.man10.man10itembank.Man10ItemBank
 import red.man10.man10itembank.StockResult
+import red.man10.man10itembank.util.Utility
 import red.man10.man10itembank.util.Utility.format
 import red.man10.man10itembank.util.Utility.sendError
 import red.man10.man10itembank.util.Utility.sendMsg
@@ -96,20 +97,7 @@ class PutMenu(p:Player) : MenuFramework(p,54,"アイテムを保存する"){
                 return@Runnable
             }
 
-            var rest = amount
-            val max = template.maxStackSize.coerceAtLeast(1)
-
-            while (rest > 0){
-
-                val stack = template.clone()
-                stack.amount = minOf(rest, max)
-                rest -= stack.amount
-
-                //入り切らない分は足元に落とす
-                p.inventory.addItem(stack).values.forEach { leftover ->
-                    p.world.dropItem(p.location, leftover)
-                }
-            }
+            Utility.giveOrDrop(p, template, amount)
         })
     }
 

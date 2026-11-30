@@ -48,6 +48,15 @@ data class StorageTransferBody(
     val location: LocationBody?,
 )
 
+/** 複数のプレイヤー・複数の銘柄の在庫を、まとめて増やす。entries は 2,000 件まで */
+data class StorageBatchBody(
+    val requestId: UUID,
+    val action: String,
+    val entries: List<StorageBatchEntryBody>,
+)
+
+data class StorageBatchEntryBody(val uuid: UUID, val playerName: String, val itemId: Int, val amount: Int)
+
 /** 銘柄の登録。base64 はアイテムの実体を文字列にしたもの */
 data class RegisterItemBody(
     val requestId: UUID,
@@ -88,6 +97,17 @@ data class StorageTransferResponse(
     val toUuid: String,
     val toAmount: Int,
 )
+
+/**
+ * まとめて増やした結果。
+ *
+ * @param applied 在庫に入った項目の数
+ * @param rejected 受け付けられなかった項目。在庫には入っていない
+ */
+data class StorageAddBatchResponse(val applied: Int, val rejected: List<StorageBatchRejectionResponse>?)
+
+/** reason は ItemNotFound(未登録のアイテム)か InsufficientStock(上限超過) */
+data class StorageBatchRejectionResponse(val uuid: String, val itemId: Int, val amount: Int, val reason: String)
 
 /** 全銘柄。itemsVersion は、銘柄が追加・削除されると変わる */
 data class ItemListResponse(val itemsVersion: String, val items: List<ItemResponse>?)

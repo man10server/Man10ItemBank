@@ -134,7 +134,7 @@ object Command : CommandExecutor {
                     }
                     if (args[1] == "on"){
                         Man10ItemBank.allowAutoCollectUsers.add(sender.uniqueId)
-                        sendMsg(sender,"自動回収を有効にしました ログアウト時にまとめてアイテムバンクに保存されます")
+                        sendMsg(sender,"自動回収を有効にしました 一定時間ごと、およびログアウト時に、まとめてアイテムバンクに保存されます")
                         sendMsg(sender,"サーバーダウン等で保存に失敗したアイテムの補填等はありません。")
                         return false
                     }
@@ -194,7 +194,7 @@ object Command : CommandExecutor {
         when(args[0]){
 
             "queue" ->{
-                sendMsg(sender,ItemData.getQueueSize().toString())
+                sendMsg(sender,"通信中の操作:${ItemData.getQueueSize()} 自動回収の未送信:${Man10ItemBank.autoCollector.pendingCount}")
 
             }
 

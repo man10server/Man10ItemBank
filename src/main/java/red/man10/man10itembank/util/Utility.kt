@@ -43,6 +43,28 @@ object Utility {
         val bytes = item.serializeAsBytes()
         return Base64Coder.encodeLines(bytes)
     }
+
+    /**
+     * アイテムを現物で渡す。インベントリに入り切らない分は足元に落とす。
+     * メインスレッドから呼ぶこと。
+     */
+    fun giveOrDrop(p:Player, template:ItemStack, amount:Int){
+
+        var rest = amount
+        val max = template.maxStackSize.coerceAtLeast(1)
+
+        while (rest > 0){
+
+            val stack = template.clone()
+            stack.amount = minOf(rest, max)
+            rest -= stack.amount
+
+            p.inventory.addItem(stack).values.forEach { leftover ->
+                p.world.dropItem(p.location, leftover)
+            }
+        }
+    }
+
     fun hasUserPermission(p:Player):Boolean{
         if (!p.hasPermission("market.user")){
             sendError(p,"あなたには権限がありません！")

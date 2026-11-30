@@ -70,8 +70,6 @@ object ItemData {
     @Volatile
     private var itemIndex = ConcurrentHashMap<Int, ItemIndex>()
 
-    private var cacheItemBank = ConcurrentHashMap<Pair<UUID, Int>, Int>()
-
     private lateinit var plugin: JavaPlugin
     private lateinit var client: MarketServiceClient
     private lateinit var sender: RequestSender
@@ -388,47 +386,6 @@ object ItemData {
                 callBack.invoke(null)
             }
         }
-    }
-
-    fun addCacheItemAmount(uuid: UUID, id: Int, amount: Int) {
-        cacheItemBank.merge(Pair(uuid, id), amount) { old, new -> old + new }
-    }
-
-    fun commitCachedItemBank(uuid: UUID) {
-
-        val keys = cacheItemBank.keys.filter { it.first == uuid }
-
-        for (key in keys) {
-
-            // 先に取り出してから送る
-            val amount = cacheItemBank.remove(key) ?: continue
-
-            changeItemAmount(uuid, uuid, key.second, amount, "AutoCollect") { result ->
-                if (result !is StockResult.Updated) {
-                    addCacheItemAmount(uuid, key.second, amount)
-                    plugin.logger.severe(
-                        "自動回収の書き込みに失敗したためキャッシュへ戻しました " +
-                                "uuid=$uuid item_id=${key.second} amount=$amount"
-                    )
-                }
-            }
-        }
-    }
-
-    /**
-     * 全プレイヤーの自動回収キャッシュをサービスへ送る。
-     * サーバー停止時、PlayerQuitEventはプラグイン無効化後に発火することがあるため
-     * onDisableから明示的に呼ぶ。
-     */
-    fun flushAllCaches() {
-
-        val uuids = cacheItemBank.keys.map { it.first }.distinct()
-
-        if (uuids.isEmpty()) return
-
-        plugin.logger.info("自動回収キャッシュ${cacheItemBank.size}件を書き込みます")
-
-        uuids.forEach { commitCachedItemBank(it) }
     }
 
     ////////////////////////////////////////////////////////////
