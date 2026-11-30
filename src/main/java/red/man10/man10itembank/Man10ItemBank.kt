@@ -5,12 +5,14 @@ import red.man10.man10itembank.menu.MenuFramework
 import red.man10.man10itembank.util.Database
 import red.man10.man10itembank.util.Migration
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 class Man10ItemBank : JavaPlugin() {
 
     companion object {
         lateinit var plugin: JavaPlugin
-        var allowAutoCollectUsers = mutableListOf<UUID>()
+        // 同じプレイヤーを二重に持たないよう、リストではなく集合にする
+        val allowAutoCollectUsers: MutableSet<UUID> = ConcurrentHashMap.newKeySet()
     }
 
     private var database: Database? = null
@@ -69,7 +71,6 @@ class Man10ItemBank : JavaPlugin() {
         // キューを処理し切ってからプールを閉じる(順序が逆だと未処理分が全て失敗する)
         ItemData.shutdown()
         Log.shutdown()
-        Event.shutdown()
 
         database?.shutdown()
         database = null
