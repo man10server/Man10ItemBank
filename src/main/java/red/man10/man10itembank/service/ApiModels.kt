@@ -140,4 +140,6 @@ data class SnapshotPriceResponse(
     val price: Double,
     val high: Double,
     val low: Double,
+    /** 最後に約定した単価。一度も約定していなければ 0 */
+    val lastTradePrice: Double,
 )
