@@ -25,7 +25,7 @@ Man10MarketService のイメージは、`run.sh` がそのリポジトリから�
 
 ## kotlin-stdlib について
 
-`Man10ItemBank-1.0.jar` には Kotlin ランタイムが入っていない。
+`Man10ItemBank-2.1.0.jar` には Kotlin ランタイムが入っていない。
 実サーバーでは `Man10CommonLibs.jar` などが供給しているクラスを共有して動いている。
 
 e2e でも同じ構造にするため、`MibTest.jar` が kotlin-stdlib を同梱し、
