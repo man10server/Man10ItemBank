@@ -1,79 +1,26 @@
 package red.man10.man10itembank.menu
 
-import org.bukkit.Bukkit
 import org.bukkit.Material
 import org.bukkit.entity.Player
 import org.bukkit.event.inventory.InventoryAction
 import red.man10.man10itembank.ItemData
-import red.man10.man10itembank.Log
 import red.man10.man10itembank.Man10ItemBank
 import red.man10.man10itembank.StockResult
 import red.man10.man10itembank.util.Utility
 
 class TakeMenu(p:Player,private val page : Int) : MenuFramework(p,54,"アイテムを取り出す"){
 
+    private companion object {
+        const val ITEMS_PER_PAGE = 45
+    }
+
     override fun init() {
 
         //アイテムを入れられないように
         setClickAction(){ it.isCancelled = true }
 
-        val itemIndex = ItemData.getItemIndexMap().values.toList()
-
-        var inc = 0
-
-        while (menu.getItem(44)==null){
-
-            val index = inc+page*45
-            inc++
-            if (itemIndex.size<=index) break
-
-            val data = itemIndex[index]
-            val button = Button(data.item!!.type)
-            button.title("§b${data.itemKey}")
-            if (data.item!!.hasItemMeta() && data.item!!.itemMeta.hasCustomModelData()){
-                button.cmd(data.item!!.itemMeta.customModelData)
-            }
-
-            button.setClickAction{e,->
-
-                if (e.action == InventoryAction.PICKUP_ALL){
-                    takeItemFromItemStorage(p,data.id,1)
-                }
-
-                if (e.action == InventoryAction.MOVE_TO_OTHER_INVENTORY){
-                    takeItemFromItemStorage(p,data.id,data.item!!.maxStackSize)
-                }
-
-                //評価額、個数を確認
-                ItemData.getItemAmount(p.uniqueId,data.id){
-
-                    button.enchant(it>0)
-
-                    button.lore(mutableListOf(
-                        "§a所有数:§e${Utility.format(it)}",
-                        "§a単価:§e${Utility.format(data.bid)}",
-                        "§a推定評価額:§e${Utility.format(data.bid*it.toDouble())}"))
-
-                    Bukkit.getScheduler().runTask(Man10ItemBank.plugin, Runnable { setButton(button,e.slot) })
-                }
-
-            }
-
-            //評価額、個数を確認
-            ItemData.getItemAmount(p.uniqueId,data.id){
-
-                button.enchant(it>0)
-
-                button.lore(mutableListOf(
-                    "§a所有数:§e${Utility.format(it)}",
-                    "§a単価:§e${Utility.format(data.bid)}",
-                    "§a推定評価額:§e${Utility.format(data.bid*it.toDouble())}"))
-
-                Bukkit.getScheduler().runTask(Man10ItemBank.plugin, Runnable {
-                    menu.addItem(button.icon())
-                })
-            }
-        }
+        val itemIndex = ItemData.getItemIndexMap().values.sortedBy { it.id }
+        val pageItems = itemIndex.drop(page*ITEMS_PER_PAGE).take(ITEMS_PER_PAGE)
 
         //Back
         val back = Button(Material.LIGHT_BLUE_STAINED_GLASS_PANE)
@@ -90,17 +37,75 @@ class TakeMenu(p:Player,private val page : Int) : MenuFramework(p,54,"アイテ�
         }
 
         //next
-        if (inc>=44){
+        if (itemIndex.size > (page+1)*ITEMS_PER_PAGE){
             val next = Button(Material.RED_STAINED_GLASS_PANE)
             next.title("次のページへ")
             next.setClickAction{ TakeMenu(p,page+1).open() }
             arrayOf(51,52,53).forEach { setButton(next,it) }
         }
 
+        //所有数は、銘柄ごとではなく1回の通信でまとめて取得する
+        ItemData.getStorage(p.uniqueId){ storage ->
 
+            dispatch(Man10ItemBank.plugin){
+
+                if (storage == null){
+                    Utility.sendError(p,"現在取引所に接続できないため、所有数を取得できません")
+                    return@dispatch
+                }
+
+                pageItems.forEachIndexed { slot, data ->
+                    val button = createButton(data, slot)?:return@forEachIndexed
+                    showAmount(button, data, storage[data.id]?:0)
+                    setButton(button,slot)
+                }
+            }
+        }
     }
 
-    private fun takeItemFromItemStorage(p:Player, id:Int, amount:Int){
+    private fun createButton(data:ItemData.ItemIndex, slot:Int):Button?{
+
+        val template = data.item?:return null
+
+        val button = Button(template.type)
+        button.title("§b${data.itemKey}")
+        if (template.hasItemMeta() && template.itemMeta.hasCustomModelData()){
+            button.cmd(template.itemMeta.customModelData)
+        }
+
+        button.setClickAction{e,->
+
+            val amount = when(e.action){
+                InventoryAction.PICKUP_ALL -> 1
+                InventoryAction.MOVE_TO_OTHER_INVENTORY -> template.maxStackSize
+                else -> return@setClickAction
+            }
+
+            //取り出した後の在庫で、表示を更新する
+            takeItemFromItemStorage(p,data.id,amount){ stock ->
+                showAmount(button, data, stock)
+                setButton(button,slot)
+            }
+        }
+
+        return button
+    }
+
+    //所有数と評価額を表示する
+    private fun showAmount(button:Button, data:ItemData.ItemIndex, amount:Int){
+
+        button.enchant(amount>0)
+
+        button.lore(mutableListOf(
+            "§a所有数:§e${Utility.format(amount)}",
+            "§a単価:§e${Utility.format(data.bid)}",
+            "§a推定評価額:§e${Utility.format(data.bid*amount.toDouble())}"))
+    }
+
+    /**
+     * @param onStockChanged 在庫が変わった時に、メインスレッドで呼ばれる。引数は変更後の在庫
+     */
+    private fun takeItemFromItemStorage(p:Player, id:Int, amount:Int, onStockChanged:(Int)->Unit){
 
         ItemData.changeItemAmount(p.uniqueId,p.uniqueId,id,-amount,"TakeItem"){ result ->
 
@@ -109,9 +114,9 @@ class TakeMenu(p:Player,private val page : Int) : MenuFramework(p,54,"アイテ�
                 is StockResult.Insufficient ->
                     Utility.sendError(p,"在庫ないので取り出すことができません")
 
-                //DB障害。減算できていないので現物を渡してはいけない
+                //在庫は減っていないので現物を渡してはいけない
                 is StockResult.Error ->
-                    Utility.sendError(p,"DBエラーのため取り出せませんでした。時間をおいて試してください")
+                    Utility.sendError(p,"取り出せませんでした: ${result.message}")
 
                 is StockResult.Updated -> {
 
@@ -122,14 +127,14 @@ class TakeMenu(p:Player,private val page : Int) : MenuFramework(p,54,"アイテ�
                         return@changeItemAmount
                     }
 
-                    dispatch(Man10ItemBank.plugin){ giveItem(p,data,id,amount,result.amount) }
+                    dispatch(Man10ItemBank.plugin){ giveItem(p,data,id,amount,result.amount,onStockChanged) }
                 }
             }
         }
     }
 
     //メインスレッドで実行する
-    private fun giveItem(p:Player, data:ItemData.ItemIndex, id:Int, amount:Int, stock:Int){
+    private fun giveItem(p:Player, data:ItemData.ItemIndex, id:Int, amount:Int, stock:Int, onStockChanged:(Int)->Unit){
 
         if (!p.isOnline){
             returnToBank(p,id,amount,"Offline")
@@ -162,13 +167,12 @@ class TakeMenu(p:Player,private val page : Int) : MenuFramework(p,54,"アイテ�
         if (given > 0){
             Utility.sendMsg(p,"${Utility.format(given)}個取り出しました(現在の在庫:${Utility.format(stock+failed)})")
         }
+
+        onStockChanged(stock+failed)
     }
 
     //渡せなかった分を倉庫へ戻す
     private fun returnToBank(p:Player, id:Int, amount:Int, reason:String){
-
-        //在庫は動かない記録用の行。storage_amountは不明なのでnull(0を入れると集計が壊れる)
-        Log.storageLog(p.uniqueId,p.uniqueId,id,0,null,"FailedTakingItem($reason)")
 
         ItemData.changeItemAmount(p.uniqueId,p.uniqueId,id,amount,"ReturnItem"){ result ->
             if (result !is StockResult.Updated){

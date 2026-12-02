@@ -74,8 +74,7 @@ object Command : CommandExecutor {
 
                 val itemKey = args[1]
 
-                // 減算と加算を1つのDBトランザクションで行う。
-                // 旧実装は別トランザクションだったため、加算に失敗すると送った分が消えていた
+                // 減算と加算は、サービス側の1つのトランザクションで行われる(片側だけ成立することがない)
                 ItemData.transferItem(sender.uniqueId,sender.uniqueId,data.first,id,data.second){ result ->
 
                     when(result){
@@ -84,7 +83,7 @@ object Command : CommandExecutor {
                             sendError(sender,"アイテムの数が足りません！")
 
                         is StockResult.Error ->
-                            sendError(sender,"DBエラーのため送れませんでした。時間をおいて試してください")
+                            sendError(sender,"送れませんでした: ${result.message}")
 
                         is StockResult.Updated ->{
                             sendMsg(sender,"§a${itemKey}を${String.format("%,d",data.second)}個送りました")
@@ -137,7 +136,7 @@ object Command : CommandExecutor {
                     }
                     if (args[1] == "on"){
                         Man10ItemBank.allowAutoCollectUsers.add(sender.uniqueId)
-                        sendMsg(sender,"自動回収を有効にしました ログアウト時にまとめてアイテムバンクに保存されます")
+                        sendMsg(sender,"自動回収を有効にしました 一定時間ごと、およびログアウト時に、まとめてアイテムバンクに保存されます")
                         sendMsg(sender,"サーバーダウン等で保存に失敗したアイテムの補填等はありません。")
                         return false
                     }
@@ -167,7 +166,7 @@ object Command : CommandExecutor {
     private fun findPlayerUuid(name: String): UUID? =
         Bukkit.getPlayer(name)?.uniqueId ?: Bukkit.getOfflinePlayerIfCached(name)?.uniqueId
 
-    //運営コマンド向けに、在庫不足とDB障害を区別して伝える
+    //運営コマンド向けに、在庫不足とそれ以外の失敗を区別して伝える
     private fun reportStockResult(sender: CommandSender, result: StockResult){
 
         when(result){
@@ -176,7 +175,7 @@ object Command : CommandExecutor {
 
             is StockResult.Insufficient -> sendError(sender,"失敗！在庫が足りない、または上限を超えています")
 
-            is StockResult.Error -> sendError(sender,"失敗！DBエラー: ${result.message}")
+            is StockResult.Error -> sendError(sender,"失敗！${result.message}")
         }
     }
 
@@ -204,7 +203,7 @@ object Command : CommandExecutor {
         when(args[0]){
 
             "queue" ->{
-                sendMsg(sender,ItemData.getQueueSize().toString())
+                sendMsg(sender,"通信中の操作:${ItemData.getQueueSize()} 自動回収の未送信:${Man10ItemBank.autoCollector.pendingCount}")
 
             }
 
@@ -220,11 +219,12 @@ object Command : CommandExecutor {
                 }
 
                 val key = args[1]
-                val initialPrice = args[2].toDoubleOrNull()
+                //価格は整数で扱う(銀行が整数の金額しか扱えないため)
+                val initialPrice = args[2].toLongOrNull()
                 val tick = args[3].toDoubleOrNull()
 
-                if (initialPrice == null || tick == null){
-                    sendError(sender,"入力に誤りがあります")
+                if (initialPrice == null || initialPrice < 0 || tick == null){
+                    sendError(sender,"入力に誤りがあります(初期価格は0以上の整数)")
                     return
                 }
 
@@ -235,15 +235,11 @@ object Command : CommandExecutor {
                     return
                 }
 
-                ItemData.registerItem(sender,key,item.asOne(),initialPrice, tick){
-                    when(it){
-
-                        ItemData.EnumResult.SUCCESSFUL ->{
-                            sendMsg(sender,"登録成功！")
-                        }
-                        ItemData.EnumResult.FAILED->{
-                            sendError(sender,"失敗！同一識別名のアイテムが既に登録されている可能性があります！")
-                        }
+                ItemData.registerItem(sender,key,item.asOne(),initialPrice, tick){ error ->
+                    if (error == null){
+                        sendMsg(sender,"登録成功！")
+                    } else {
+                        sendError(sender,"失敗！$error")
                     }
                 }
 
@@ -267,16 +263,11 @@ object Command : CommandExecutor {
                     return
                 }
 
-                ItemData.unregisterItem(sender,id){
-                    when(it){
-
-                        ItemData.EnumResult.SUCCESSFUL ->{
-                            sendMsg(sender,"削除成功")
-                        }
-                        ItemData.EnumResult.FAILED->{
-                            sendError(sender,"削除失敗")
-                        }
-
+                ItemData.unregisterItem(sender,id){ error ->
+                    if (error == null){
+                        sendMsg(sender,"削除成功")
+                    } else {
+                        sendError(sender,"削除失敗: $error")
                     }
                 }
             }

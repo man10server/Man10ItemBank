@@ -1,26 +1,16 @@
-mysql:
-  host: mysql
-  db: itembank
-  user: itembank
-  pass: itembank
-  port: 3306
+service:
+  baseUrl: http://market:8080
+  apiKey: e2e-key
 
-  useSsl: false
-  allowPublicKeyRetrieval: true
+  connectTimeoutMs: 1000
+  # 応答が無い場合の検証を速く終わらせるため、既定より短くしてある
+  requestTimeoutMs: 2000
+  syncIntervalMs: 1000
 
-  maxRetry: 2
+  circuitBreaker:
+    failureThreshold: 3
+    probeIntervalMs: 1000
 
-  # 移行前のスキーマから起動するので、自動移行を効かせる
-  autoMigrate: true
-
-  pool:
-    maximumPoolSize: 6
-    minimumIdle: 1
-    connectionTimeoutMs: 1000
-    connectTimeoutMs: 1000
-    socketTimeoutMs: 3000
-    startupSocketTimeoutMs: 600000
-    idleTimeoutMs: 300000
-    maxLifetimeMs: 1200000
-    validationTimeoutMs: 1000
-    leakDetectionThresholdMs: 30000
+autoCollect:
+  # 定期送信は検証の対象にしない(明示的な送信と、停止時の送信だけを見る)
+  flushIntervalSeconds: 3600

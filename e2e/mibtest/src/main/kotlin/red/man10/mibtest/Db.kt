@@ -6,7 +6,7 @@ import java.sql.ResultSet
 
 /**
  * 検証結果をDBそのもので照合するための最小限のJDBCラッパ。
- * プラグイン本体の Database は使わない(本体の実装を経由せず素のDBを見るため)。
+ * プラグイン本体も Man10MarketService も経由せず、素のDBを見る。
  */
 class Db(private val url: String, private val user: String, private val password: String) {
 
@@ -45,6 +45,9 @@ class Db(private val url: String, private val user: String, private val password
 
     fun storageRowCount(uuid: String, itemId: Int): Int =
         int("SELECT COUNT(*) FROM item_storage WHERE uuid = ? AND item_id = ?", uuid, itemId)
+
+    fun logRowCount(uuid: String, itemId: Int): Int =
+        int("SELECT COUNT(*) FROM storage_log WHERE target_uuid = ? AND item_id = ?", uuid, itemId)
 
     /** storage_log の変動量合計。符号付きで記録されていれば在庫と一致する */
     fun loggedDelta(uuid: String, itemId: Int): Long =

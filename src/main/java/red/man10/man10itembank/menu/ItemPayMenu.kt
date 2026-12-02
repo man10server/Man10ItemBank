@@ -1,53 +1,24 @@
 package red.man10.man10itembank.menu
 
-import org.bukkit.Bukkit
 import org.bukkit.Material
 import org.bukkit.entity.Player
-import org.bukkit.event.inventory.InventoryAction
 import red.man10.man10itembank.ItemData
 import red.man10.man10itembank.Man10ItemBank
 import red.man10.man10itembank.util.Utility
 
 class ItemPayMenu(p:Player,private val page:Int) : MenuFramework(p,54,"§a§l送るアイテムを選択"){
 
+    private companion object {
+        const val ITEMS_PER_PAGE = 45
+    }
+
     override fun init()  {
 
         //アイテムを入れられないように
         setClickAction{ it.isCancelled = true }
 
-        val itemIndex = ItemData.getItemIndexMap().values.toList()
-
-        var inc = 0
-
-        while (menu.getItem(44)==null){
-
-            val index = inc+page*45
-            inc++
-            if (itemIndex.size<=index) break
-
-            val data = itemIndex[index]
-            val button = Button(data.item!!.type)
-            button.title("§b${data.itemKey}")
-            if (data.item!!.hasItemMeta() && data.item!!.itemMeta.hasCustomModelData()){
-                button.cmd(data.item!!.itemMeta.customModelData)
-            }
-
-            button.setClickAction{e,->
-                p.performCommand("ipay c1 ${data.itemKey}")
-                p.closeInventory()
-            }
-
-            //評価額、個数を確認
-            ItemData.getItemAmount(p.uniqueId,data.id){
-
-                button.enchant(it>0)
-                button.lore(mutableListOf("§a所有数:§e${Utility.format(it)}"))
-
-                Bukkit.getScheduler().runTask(Man10ItemBank.plugin, Runnable {
-                    menu.addItem(button.icon())
-                })
-            }
-        }
+        val itemIndex = ItemData.getItemIndexMap().values.sortedBy { it.id }
+        val pageItems = itemIndex.drop(page*ITEMS_PER_PAGE).take(ITEMS_PER_PAGE)
 
         //Back
         val back = Button(Material.LIGHT_BLUE_STAINED_GLASS_PANE)
@@ -64,14 +35,46 @@ class ItemPayMenu(p:Player,private val page:Int) : MenuFramework(p,54,"§a§l送
         }
 
         //next
-        if (inc>=44){
+        if (itemIndex.size > (page+1)*ITEMS_PER_PAGE){
             val next = Button(Material.RED_STAINED_GLASS_PANE)
             next.title("次のページへ")
             next.setClickAction{ ItemPayMenu(p,page+1).open() }
             arrayOf(51,52,53).forEach { setButton(next,it) }
         }
 
+        //所有数は、銘柄ごとではなく1回の通信でまとめて取得する
+        ItemData.getStorage(p.uniqueId){ storage ->
 
+            dispatch(Man10ItemBank.plugin){
+
+                if (storage == null){
+                    Utility.sendError(p,"現在取引所に接続できないため、所有数を取得できません")
+                    return@dispatch
+                }
+
+                pageItems.forEachIndexed { slot, data ->
+
+                    val template = data.item?:return@forEachIndexed
+                    val amount = storage[data.id]?:0
+
+                    val button = Button(template.type)
+                    button.title("§b${data.itemKey}")
+                    if (template.hasItemMeta() && template.itemMeta.hasCustomModelData()){
+                        button.cmd(template.itemMeta.customModelData)
+                    }
+
+                    button.setClickAction{e,->
+                        p.performCommand("ipay c1 ${data.itemKey}")
+                        p.closeInventory()
+                    }
+
+                    button.enchant(amount>0)
+                    button.lore(mutableListOf("§a所有数:§e${Utility.format(amount)}"))
+
+                    setButton(button,slot)
+                }
+            }
+        }
     }
 
 }

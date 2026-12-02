@@ -1,9 +1,10 @@
+# 検証結果の照合のために、Man10MarketService のデータベースを直接読む
 mysql:
   host: mysql
   port: 3306
-  db: itembank
-  user: itembank
-  pass: itembank
+  db: man10_market
+  user: root
+  pass: rootpw
 
 item:
   # 検証に使うアイテムの識別名。mibtest seed で item_index へ登録される

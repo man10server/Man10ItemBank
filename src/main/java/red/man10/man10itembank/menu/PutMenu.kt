@@ -9,6 +9,7 @@ import org.bukkit.inventory.ItemStack
 import red.man10.man10itembank.ItemData
 import red.man10.man10itembank.Man10ItemBank
 import red.man10.man10itembank.StockResult
+import red.man10.man10itembank.util.Utility
 import red.man10.man10itembank.util.Utility.format
 import red.man10.man10itembank.util.Utility.sendError
 import red.man10.man10itembank.util.Utility.sendMsg
@@ -88,14 +89,14 @@ class PutMenu(p:Player) : MenuFramework(p,54,"アイテムを保存する"){
                     is StockResult.Updated ->
                         sendMsg(p,"${data.itemKey}を${format(it.value)}個追加しました(現在の在庫:${format(result.amount)}個)")
 
-                    //現物はすでにメニューから消しているため、書き込めなかった分は必ず返す
+                    //現物はすでにメニューから消しているため、倉庫に入れられなかった分は必ず返す
                     is StockResult.Insufficient -> {
                         sendError(p,"${data.itemKey}は保有上限を超えるため保存できませんでした")
                         giveBack(data,it.value)
                     }
 
                     is StockResult.Error -> {
-                        sendError(p,"${data.itemKey}の保存に失敗しました。アイテムを返却します")
+                        sendError(p,"${data.itemKey}の保存に失敗しました(${result.message})。アイテムを返却します")
                         giveBack(data,it.value)
                     }
                 }
@@ -105,8 +106,9 @@ class PutMenu(p:Player) : MenuFramework(p,54,"アイテムを保存する"){
     }
 
     /**
-     * DBへ書き込めなかったアイテムを現物で返す。
-     * 旧実装はDB書き込みの成否を見ずにメニューからアイテムを消していたため、失敗＝アイテム消失だった。
+     * 倉庫に入れられなかったアイテムを現物で返す。
+     * 断られた場合と、送る前に接続できなかった場合は、倉庫には入っていないので返してよい。
+     * 結果が分からない場合は、分かるまでここには来ない(RequestSenderが同じ要求を再送する)。
      */
     private fun giveBack(data: ItemData.ItemIndex, amount: Int){
 
@@ -122,20 +124,7 @@ class PutMenu(p:Player) : MenuFramework(p,54,"アイテムを保存する"){
                 return@Runnable
             }
 
-            var rest = amount
-            val max = template.maxStackSize.coerceAtLeast(1)
-
-            while (rest > 0){
-
-                val stack = template.clone()
-                stack.amount = minOf(rest, max)
-                rest -= stack.amount
-
-                //入り切らない分は足元に落とす
-                p.inventory.addItem(stack).values.forEach { leftover ->
-                    p.world.dropItem(p.location, leftover)
-                }
-            }
+            Utility.giveOrDrop(p, template, amount)
         })
     }
 

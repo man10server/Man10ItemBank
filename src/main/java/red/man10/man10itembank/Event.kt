@@ -28,9 +28,8 @@ object Event : Listener{
         e.item.remove()
         e.isCancelled = true
 
-        //アイテムを追加
-//        ItemData.addItemAmount(p.uniqueId,p.uniqueId,data.id,amount)
-        ItemData.addCacheItemAmount(p.uniqueId,data.id,amount)
+        //拾った分は溜めておき、一定間隔でまとめて倉庫へ送る
+        Man10ItemBank.autoCollector.add(p.uniqueId,p.name,data.id,amount)
     }
 
     @EventHandler
@@ -50,8 +49,8 @@ object Event : Listener{
 
     @EventHandler
     fun logout(e:PlayerQuitEvent){
-        val p = e.player
-        ItemData.commitCachedItemBank(p.uniqueId)
+        //次の定期送信を待たずに、このプレイヤーの分を送る
+        Man10ItemBank.autoCollector.flush(e.player.uniqueId)
     }
 
 }
