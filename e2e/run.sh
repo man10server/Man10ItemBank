@@ -144,7 +144,7 @@ if ! (cd "$ROOT" && ./gradlew build -q --console=plain); then
     ng "Man10ItemBank のビルドに失敗しました"
     exit 1
 fi
-ok "Man10ItemBank-1.0.jar"
+ok "Man10ItemBank-2.1.0.jar"
 
 if ! (cd "$ROOT" && ./gradlew -p e2e/mibtest build -q --console=plain); then
     ng "MibTest のビルドに失敗しました"
@@ -182,7 +182,7 @@ rm -rf data/libraries/com/zaxxer
 rm -f data/mibtest-result.txt
 mkdir -p data/plugins/Man10ItemBank data/plugins/MibTest
 
-cp "$ROOT/build/libs/Man10ItemBank-1.0.jar" data/plugins/
+cp "$ROOT/build/libs/Man10ItemBank-2.1.0.jar" data/plugins/
 cp "$ROOT/e2e/mibtest/build/libs/MibTest-1.0.jar" data/plugins/
 cp plugin-config/Man10ItemBank-config.yml data/plugins/Man10ItemBank/config.yml
 ok "plugins/ を配置"

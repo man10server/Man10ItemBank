@@ -14,7 +14,7 @@ repositories {
 dependencies {
     compileOnly 'io.papermc.paper:paper-api:1.21.4-R0.1-SNAPSHOT'
     // 検証対象。e2e実行前に ../../gradlew build で作られている前提
-    compileOnly files('../../build/libs/Man10ItemBank-1.0.jar')
+    compileOnly files('../../build/libs/Man10ItemBank-2.1.0.jar')
     implementation "org.jetbrains.kotlin:kotlin-stdlib"
 }
 
