@@ -85,10 +85,14 @@ object StatusReport {
         }
     }
 
-    private fun marketLine(): String = when {
-        !ItemData.isMarketStateKnown -> "§f市場: §7不明 (サービスから取得できていません)"
-        ItemData.isMarketOpen -> "§f市場: §a開場中"
-        else -> "§f市場: §c閉場中"
+    private fun marketLine(): String {
+
+        if (!ItemData.isMarketStateKnown) return "§f市場: §7不明 (サービスから取得できていません)"
+
+        // 取得できなくなっている間は、最後に取得できた値をそのまま持っている
+        val stale = if (ItemData.lastSyncError != null || !Man10ItemBank.client.isAvailable) " §7(最後に取得できた値)" else ""
+
+        return if (ItemData.isMarketOpen) "§f市場: §a開場中$stale" else "§f市場: §c閉場中$stale"
     }
 
     private fun okText(ok: Boolean): String = if (ok) "§a接続" else "§c接続できません"
