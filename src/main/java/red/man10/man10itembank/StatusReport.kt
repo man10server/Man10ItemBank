@@ -59,9 +59,10 @@ object StatusReport {
         return when (result) {
             is ApiResult.Success -> {
                 val health = result.value
-                listOf(
+                listOfNotNull(
                     "§fサービス: §a応答あり §7(${elapsedMs}ms、起動から${durationText(health.uptimeSeconds)})",
-                    "§fデータベース: ${okText(health.database)} §f銀行: ${okText(health.bank)}",
+                    "§fデータベース: ${okText(health.database)} §f銀行: ${bankText(health)}",
+                    bankHint(health),
                 )
             }
 
@@ -96,6 +97,22 @@ object StatusReport {
     }
 
     private fun okText(ok: Boolean): String = if (ok) "§a接続" else "§c接続できません"
+
+    /** 銀行の状態。サービスが bankStatus を返さない版(0.1.2 まで)なら、bank だけで表す */
+    private fun bankText(health: HealthResponse): String = when (health.bankStatus) {
+        null, "Ok", "Unavailable" -> okText(health.bank)
+        "Unauthorized" -> "§c認証できません"
+        "Forbidden" -> "§c権限が足りません"
+        else -> "§c想定外の応答"
+    }
+
+    /** 銀行に届くのに使えない時に、運営が確かめること */
+    private fun bankHint(health: HealthResponse): String? = when (health.bankStatus) {
+        null, "Ok", "Unavailable" -> null
+        "Unauthorized" -> "§7銀行が、サービスの API キーを受け付けていません。サービスの Bank__ApiKey と、銀行に登録したキーを確かめてください"
+        "Forbidden" -> "§7サービスの API キーに、銀行の admin スコープがありません。入金・出金ができません"
+        else -> "§7銀行が想定していない応答を返しました(${health.bankStatus})。サービスのログを確かめてください"
+    }
 
     /** 経過時間の表示(5秒、3分、2時間) */
     private fun agoText(at: Long): String = durationText((System.currentTimeMillis() - at) / 1000)
