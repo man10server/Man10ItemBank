@@ -71,6 +71,14 @@ class MarketServiceClient(private val settings: Settings, private val logger: Lo
 
     private val baseUrl = settings.baseUrl.trimEnd('/')
 
+    /** 接続先の URL(状態の表示に使う) */
+    val endpoint: String
+        get() = baseUrl
+
+    /** API キーが設定されているか(状態の表示に使う。キーそのものは出さない) */
+    val hasApiKey: Boolean
+        get() = settings.apiKey.isNotBlank()
+
     private val http: HttpClient = HttpClient.newBuilder()
         .version(HttpClient.Version.HTTP_1_1)
         .connectTimeout(Duration.ofMillis(settings.connectTimeoutMs))

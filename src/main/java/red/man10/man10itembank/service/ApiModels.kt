@@ -125,6 +125,19 @@ data class ItemResponse(
 
 data class ItemUnregisteredResponse(val itemId: Int, val itemKey: String)
 
+/**
+ * サービスの稼働確認(GET /api/Health)。サービスが動いていれば常に 200 で返り、
+ * データベースや銀行に繋がらない場合は、database / bank が false になる。
+ */
+data class HealthResponse(
+    val service: String?,
+    val serverTimeUtc: String?,
+    val startedAtUtc: String?,
+    val uptimeSeconds: Long,
+    val database: Boolean,
+    val bank: Boolean,
+)
+
 /** 市場全体の現在の状態。毎秒取得する */
 data class SnapshotResponse(
     val version: String,

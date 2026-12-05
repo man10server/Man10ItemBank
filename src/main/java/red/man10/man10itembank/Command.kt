@@ -187,6 +187,7 @@ object Command : CommandExecutor {
 
             sendMsg(sender,"§d§lMan10ItemBank")
             sendMsg(sender,"§d§l----------運営用コマンド----------")
+            sendMsg(sender,"§d§l/mibop status                                   : 取引所(Man10MarketService)との接続の状態")
             sendMsg(sender,"§d§l/mibop register <識別名> <初期価格> <最低取引単位>   : 新アイテムを登録")
             sendMsg(sender,"§d§l/mibop unregister <id>                          : アイテムを削除")
             sendMsg(sender,"§d§l/mibop list                                     : 登録アイテム一覧 ")
@@ -201,6 +202,8 @@ object Command : CommandExecutor {
         }
 
         when(args[0]){
+
+            "status" -> StatusReport.show(sender)
 
             "queue" ->{
                 sendMsg(sender,"通信中の操作:${ItemData.getQueueSize()} 自動回収の未送信:${Man10ItemBank.autoCollector.pendingCount}")
