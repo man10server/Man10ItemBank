@@ -25,8 +25,8 @@ import red.man10.man10itembank.util.Utility.itemToBase64
 import red.man10.man10itembank.util.Utility.log
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.logging.Level
@@ -120,16 +120,37 @@ object ItemData {
     var isMarketStateKnown = false
         private set
 
-    private val snapshotListeners = CopyOnWriteArrayList<(SnapshotResponse) -> Unit>()
+    private val snapshotListeners = SnapshotListeners<SnapshotResponse> { e ->
+        plugin.logger.log(Level.SEVERE, "市場の状態の変化を受け取る処理でエラーが発生しました", e)
+    }
 
     /**
      * 市場の状態(開閉、銘柄の一覧の版、全銘柄の価格と最高値・最安値)が変わるたびに呼ばれる処理を登録する。
      *
      * 呼ばれるのは、手元の銘柄の一覧と価格を更新した後で、同期用のスレッドからである。
      * 値上がりの通知のように、前回との差を見る処理に使う。
+     *
+     * 既に状態を受け取っていれば、登録した時にも、最新の状態で一度呼ぶ(2.1.3 から)。
+     * このプラグインより後に起動したプラグインも、起動直後の状態を受け取れるようにするため。
+     * 登録は同期用のスレッドで行うので、この関数から戻った時点では、まだ登録が済んでいないことがある。
      */
     fun addSnapshotListener(listener: (SnapshotResponse) -> Unit) {
-        snapshotListeners.add(listener)
+
+        val thread = syncThread
+
+        // 起動前は、まだ状態を配っていないので、そのまま登録する
+        if (thread == null) {
+            snapshotListeners.add(listener)
+            return
+        }
+
+        // 登録と最初の受け渡しを、状態の配布と同じスレッドに並べる。
+        // 別々のスレッドで行うと、新しい状態を受け取った直後に、古い状態を受け取ることがある
+        try {
+            thread.execute { snapshotListeners.add(listener) }
+        } catch (e: RejectedExecutionException) {
+            // 停止の途中。もう状態は配らない
+        }
     }
     private var syncFailureLogged = false
 
@@ -536,13 +557,7 @@ object ItemData {
                 isMarketStateKnown = true
                 snapshotEtag = fetched.etag
 
-                snapshotListeners.forEach { listener ->
-                    try {
-                        listener(snapshot)
-                    } catch (e: Throwable) {
-                        plugin.logger.log(Level.SEVERE, "市場の状態の変化を受け取る処理でエラーが発生しました", e)
-                    }
-                }
+                snapshotListeners.publish(snapshot)
             }
 
             lastSyncedAt = System.currentTimeMillis()

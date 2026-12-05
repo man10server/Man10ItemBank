@@ -14,7 +14,9 @@ repositories {
 dependencies {
     compileOnly 'io.papermc.paper:paper-api:1.21.4-R0.1-SNAPSHOT'
     // 検証対象。e2e実行前に ../../gradlew build で作られている前提
-    compileOnly files('../../build/libs/Man10ItemBank-2.1.1.jar')
+    // jar の名前は版で変わるので、本体の build.gradle から版を読む(版を上げるたびに、ここを直さなくて済むように)
+    def itemBankVersion = (file('../../build.gradle').text =~ /(?m)^version = '(.+)'/)[0][1]
+    compileOnly files("../../build/libs/Man10ItemBank-${itemBankVersion}.jar")
     implementation "org.jetbrains.kotlin:kotlin-stdlib"
 }
 
