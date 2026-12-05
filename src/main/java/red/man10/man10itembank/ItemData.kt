@@ -87,6 +87,20 @@ object ItemData {
     /** サービスから状態を取得できているか。ログを、状態の変わり目にだけ出すために持つ */
     private var connected = false
 
+    /** 最後に市場の状態を取得できた時刻(System.currentTimeMillis)。一度も取得できていなければ 0 */
+    @Volatile
+    var lastSyncedAt = 0L
+        private set
+
+    /** 直近の市場の状態の取得が失敗していれば、その理由。成功していれば null */
+    @Volatile
+    var lastSyncError: String? = null
+        private set
+
+    /** 手元にある銘柄の数 */
+    val itemCount: Int
+        get() = itemIndex.size
+
     /**
      * 市場が開いているか。サービスから最後に取得できた値で、一度も取得できていない間は false。
      * 開閉はサービスが持っており、あるゲームサーバーで行った開閉が、全てのサーバーに反映される。
@@ -531,6 +545,9 @@ object ItemData {
                 }
             }
 
+            lastSyncedAt = System.currentTimeMillis()
+            lastSyncError = null
+
             if (!connected) {
                 connected = true
                 plugin.logger.info("Man10MarketService から価格を取得しています (${itemIndex.size}銘柄)")
@@ -551,6 +568,7 @@ object ItemData {
 
         syncFailureLogged = true
         connected = false
+        lastSyncError = reason.ifBlank { "理由は分かりません" }
     }
 
     /**

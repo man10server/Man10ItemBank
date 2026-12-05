@@ -1,5 +1,5 @@
 name: Man10ItemBank
-version: '2.1.0'
+version: '2.1.1'
 main: red.man10.man10itembank.Man10ItemBank
 api-version: 1.21
 
