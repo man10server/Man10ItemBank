@@ -126,8 +126,10 @@ data class ItemResponse(
 data class ItemUnregisteredResponse(val itemId: Int, val itemKey: String)
 
 /**
- * サービスの稼働確認(GET /api/Health)。サービスが動いていれば常に 200 で返り、
- * データベースや銀行に繋がらない場合は、database / bank が false になる。
+ * サービスの稼働確認(GET /api/Health)。サービスが動いていれば常に 200 で返る。
+ * データベースが使えない場合は database が、銀行で入金・出金ができない場合は bank が false になる。
+ * bankStatus は銀行の状態(Ok、Unavailable、Unauthorized、Forbidden、Unexpected)。
+ * Man10MarketService 0.1.2 までは返らないので、null になる。
  */
 data class HealthResponse(
     val service: String?,
@@ -136,6 +138,7 @@ data class HealthResponse(
     val uptimeSeconds: Long,
     val database: Boolean,
     val bank: Boolean,
+    val bankStatus: String?,
 )
 
 /** 市場全体の現在の状態。毎秒取得する */
