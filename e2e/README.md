@@ -26,13 +26,14 @@ Man10MarketService のイメージは、`run.sh` がそのリポジトリから�
 ## kotlin-stdlib について
 
 Man10ItemBank の jar には Kotlin ランタイムが入っていない。
-実サーバーでは `Man10CommonLibs.jar` などが供給しているクラスを共有して動いている。
+実サーバーでは、Kotlin を同梱した `Man10CommonLibs` が供給しているクラスを共有して動いている
+（Man10ItemBank は `depend: [Man10CommonLibs]` で、必ずその後に読み込まれる）。
 
 e2e でも同じ構造にするため、`MibTest.jar` が kotlin-stdlib を同梱し、
-`plugin.yml` の `loadbefore: [Man10ItemBank]` で先に読み込ませて供給側になっている。
+`plugin.yml` の `provides: [Man10CommonLibs]` で Man10CommonLibs の代わりを務めている。
 
-つまり **この e2e は「Kotlin を供給する別プラグインが居る」前提を再現している**。
-供給元が居ない環境では Man10ItemBank は起動しない。
+つまり **この e2e は「Kotlin を供給する Man10CommonLibs が居る」前提を再現している**。
+Man10CommonLibs（またはその代わり）が居ない環境では、Man10ItemBank は依存プラグインが無いので起動しない。
 
 ## 検証している内容
 

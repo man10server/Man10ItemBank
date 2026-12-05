@@ -3,6 +3,12 @@ version: '2.1.3'
 main: red.man10.man10itembank.Man10ItemBank
 api-version: 1.21
 
+# Kotlin のランタイムは、この jar に入れず、Man10CommonLibs が同梱しているものを使う。
+# Man10Market と Man10MarketExpert も同じものを使うので、ItemBank の API で関数などをやり取りしても、クラスが食い違わない。
+# depend にしないと、他のプラグインの読み込み順によっては、ItemBank が先に読み込まれて Kotlin が見つからず、起動に失敗する
+depend:
+  - Man10CommonLibs
+
 commands:
   mib:
     default: op
